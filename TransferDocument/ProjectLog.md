@@ -87,3 +87,22 @@ Xây dựng ứng dụng desktop Python cho phép chọn tài liệu Office mớ
   - Trang 2 & Trang 3: Toàn bộ bảng lịch sử sửa đổi 6 cột, 4 con dấu đỏ (`冨永`, `石井`, `清水`, `熊倉`), highlight vàng mục `(6)` & dòng `g | 2022.07.01` hiển thị chuẩn xác.
 - `OutputDocument\000-0-E_VI.pdf` (3 trang, 127/127 ô/khối): Hết lỗi chồng chữ `000-0 g` lên ngày sửa đổi, giữ nguyên toàn bộ bảng biểu.
 - Đã dọn sạch thư mục ảnh tạm `scratch/pdf_v14`.
+
+## 2026-12-01 — Chuẩn hóa Lưu trình Đa Ngôn Ngữ 2 Chiều & Kiểm chứng RS446 VI → JA (v1.5)
+
+### Quy chuẩn dùng chung đã tích hợp vào toàn bộ pipeline (Word, Excel, PowerPoint, PDF)
+1. **Chuẩn hóa Unicode NFD → NFC (`unicodedata.normalize("NFC")`)**: Xử lý triệt để tiếng Việt tổ hợp (`Bề rộng`, `Đồng hồ`) trước khi lọc ngôn ngữ, tra Glossary và Cache.
+2. **Bảo vệ đường dẫn mạng UNC / Windows (`RE_FILE_PATH`)**: Không dịch đường dẫn `\\server\share\...` hay `C:\...`.
+3. **Bảo toàn chữ viết tắt tiếng Việt & nhãn khung ký song ngữ**: Giữ nguyên nhãn tiếng Anh dòng 2 (`Manager`, `G.Leader`, `Creator`, `President`, `Fact.Manager`...) và dịch chính xác chữ viết tắt Việt (`GDNM` -> `工場長`), tôn trọng `<a:br/>` trong Excel Drawing & bảo toàn nhóm màu Rich-Text `<si><r>`.
+4. **Bảo vệ kết cấu Form Excel ký điện tử**: Giữ cứng chiều cao Hàng 1 (`r == "1"`), không nới hàng khi bản dịch ngắn hơn bản gốc (chiều `VI -> JA/ZH`), bảo toàn `\n` đầu/cuối run.
+
+### Kết quả kiểm chứng thực tế `LIST THIET BI KIEM TRA RS446.xlsx` (`vi -> ja`, font `Yu Gothic`)
+- Xuất file: `OutputDocument\LIST THIET BI KIEM TRA RS446_JA.xlsx` (851 mục dịch, Excel COM OK).
+- Đối chiếu cấu trúc 100% trùng khớp file gốc:
+  - 4 sheets (`['DD', 'Form', 'Lý lich ', 'Huong dan']`)
+  - 501 ô gộp (`sheet1=3, sheet2=452, sheet3=46, sheet4=0`)
+  - 2 công thức (`sheet2=2`)
+  - Chiều cao Hàng 1 của cả 4 sheet giữ nguyên 100% (`90.6`, `24.75`, `4.5`, `77.25`)
+  - 2 hình ảnh (`image1.png`, `image2.png`), đường dẫn mạng `\\VDM-FSVR\...` giữ nguyên
+  - Font 100% `Yu Gothic`, 0 chuỗi tiếng Việt còn sót, khung ký song ngữ `部長/Manager`, `班長/G.Leader`, `担当/Creator`, `社長/President`, `工場長/Fact.Manager` chuẩn xác.
+- Đã đóng gói lưu trình chuẩn thành Skill `office_pdf_document_translator` và đồng bộ `--push-all`.

@@ -1,4 +1,4 @@
-﻿"""
+"""
 SKILL TEMPLATE: Python Auto-Install Libraries (Windows Safe + Auto-Heal + Clean Exit)
 Dung: Copy doan nay vao dau bat ky file Python Desktop (Tkinter/CustomTkinter) nao,
 TRUOC tat ca cac lenh import thu vien ben ngoai.

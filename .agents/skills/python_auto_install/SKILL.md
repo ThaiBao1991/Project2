@@ -1,4 +1,4 @@
-﻿---
+---
 name: python_auto_install
 description: >
   Pattern tu dong kiem tra, tu sua xung dot (Windows NTFS case-collision nhu crypto vs Crypto),

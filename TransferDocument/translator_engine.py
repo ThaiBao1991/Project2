@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+import unicodedata
 from typing import Callable, Dict, List, Optional
 
 from gemini_safe import GeminiCoordinator, ErrorKind
@@ -59,6 +60,24 @@ DEFAULT_GLOSSARY: Dict[str, str] = {
     "寸法測定": "Đo kích thước",
     "合否判定": "Đánh giá Đạt/Không đạt",
     "備考": "Ghi chú",
+    "工程": "Công đoạn",
+    "測定項目": "Hạng mục đo",
+    "測定具": "Dụng cụ đo",
+    "設備名": "Tên thiết bị",
+    "測定具名": "Tên dụng cụ",
+    "測定具番号": "Mã số dụng cụ",
+    "外径": "Đường kính ngoài",
+    "内径": "Đường kính trong",
+    "振れ": "Độ đảo",
+    "ルーペ": "Kính lúp",
+    "デジタルノギス": "Thước kẹp kỹ thuật số",
+    "社長": "Tổng giám đốc",
+    "副社長": "Phó TGĐ",
+    "工場長": "GDNM",
+    "本部長": "Giám đốc",
+    "部長": "Trưởng phòng",
+    "班長": "Tổ trưởng",
+    "担当": "Phụ trách",
 }
 
 RE_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
@@ -84,6 +103,14 @@ EN_MONTH_MAP = {
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 RE_URL_OR_EMAIL = re.compile(r"^(https?://\S+|www\.\S+|\S+@\S+\.\S+)$", re.I)
+# Đường dẫn mạng UNC (\\server\share\...) hoặc đường dẫn ổ đĩa Windows (C:\...) -> TUYỆT ĐỐI không dịch
+RE_FILE_PATH = re.compile(r"^(?:\\\\[^\\\s]+\\|[A-Za-z]:\\).+")
+# Nhãn chức danh tiếng Anh chuẩn thường đứng ở dòng 2 khung ký song ngữ (giữ nguyên khi dịch từ VI -> JA/ZH/KO)
+BILINGUAL_EN_TITLES = {
+    "manager", "g.leader", "g. leader", "leader", "creator", "checker", "approver",
+    "president", "vice president", "fact.manager", "fact. manager", "g.manager", "g. manager",
+    "director", "general manager", "supervisor", "inspector", "prepared", "checked", "approved",
+}
 
 
 def format_compact_date(text: str, target_lang: str) -> Optional[str]:
@@ -115,9 +142,11 @@ UNIT_SET = {
 
 
 def normalize_source_text(text: str) -> str:
-    """Chuẩn hóa chuỗi nguồn trước khi tra cache / gửi AI."""
+    """Chuẩn hóa chuỗi nguồn (Unicode NFC + gỡ khoảng trắng thừa CJK) trước khi tra cache / gửi AI."""
     if not text:
         return ""
+    # Chuẩn hóa Unicode tổ hợp (NFD: 'Bề rộng', 'Đồng hồ') -> dựng sẵn (NFC: 'Bề rộng', 'Đồng hồ')
+    text = unicodedata.normalize("NFC", text)
     lines = text.splitlines()
     norm_lines = []
     for line in lines:
@@ -131,19 +160,27 @@ def normalize_source_text(text: str) -> str:
 
 
 def needs_translation(text: str, source_lang: str = "auto", target_lang: str = "vi") -> bool:
-    """Kiểm tra một chuỗi có cần dịch sang target_lang hay không (hỗ trợ 2 chiều)."""
+    """Kiểm tra một chuỗi có cần dịch sang target_lang hay không (hỗ trợ 2 chiều + mọi định dạng)."""
     if not text:
         return False
     s = normalize_source_text(text)
     if not s:
         return False
-    if RE_URL_OR_EMAIL.match(s):
+    if RE_URL_OR_EMAIL.match(s) or RE_FILE_PATH.match(s):
         return False
     if RE_DOC_CODE.match(s) or RE_VERSION_CODE.match(s):
         return False
 
     tgt = (target_lang or "vi").lower()
     src = (source_lang or "auto").lower()
+
+    # Giữ nguyên nhãn tiếng Anh dòng 2 trong khung ký điện tử song ngữ khi người dùng chọn nguồn tiếng Việt
+    if src == "vi" and tgt != "vi" and s.lower() in BILINGUAL_EN_TITLES:
+        return False
+
+    # Ngoại lệ cho chữ viết tắt tiếng Việt đặc thù (vd GDNM = Giám đốc nhà máy)
+    if src in ("vi", "auto") and tgt != "vi" and s.upper() in {"GDNM", "PGD", "TGD", "KTCL"}:
+        return True
 
     has_cjk = bool(RE_CJK.search(s))
     has_vi = bool(RE_VIET_DIACRITIC.search(s))
@@ -317,6 +354,8 @@ class DocumentTranslator:
 
         self.cache = TranslationCache()
         self.glossary = load_glossary(self.target_lang, self.source_lang) if use_glossary else {}
+        # Bảng tra glossary không phân biệt hoa/thường (vd 'CÔNG ĐOẠN' khớp 'Công đoạn')
+        self._glossary_lower = {k.lower(): v for k, v in self.glossary.items()}
 
         models = get_active_model_list(settings_path)
         self.coordinator = GeminiCoordinator(
@@ -358,9 +397,9 @@ class DocumentTranslator:
             f"từ {src_desc} sang {tgt_name} chuẩn xác, tự nhiên, súc tích để vừa khung bảng/ô tài liệu.\n"
             f"Quy tắc BẮT BUỘC:\n"
             f"1. Trả về DUY NHẤT một JSON object hợp lệ giữ nguyên 100% các key số ('0', '1', ...), KHÔNG thêm giải thích hay markdown thừa.\n"
-            f"2. Giữ nguyên tuyệt đối các mã tài liệu (vd: ZZ-A1-06-1, BA-A1-08A-B), số hiệu, ký hiệu (○, △, ×, ±, μm, mm, ℃, Φ), số thứ tự đầu mục (1., 2.1, (1), a)).\n"
+            f"2. Giữ nguyên tuyệt đối các mã tài liệu/mã linh kiện/model (vd: ZZ-A1-06-1, 30-AHB**-M, 05-336, RS446, VMA-2520), số hiệu, ký hiệu (○, △, ×, ±, μm, mm, ℃, Φ, φ, □), đường dẫn file/URL, và số thứ tự đầu mục (1., 2.1, (1), a)).\n"
             f"3. Nếu chuỗi có ký tự xuống dòng \\n, giữ cấu trúc xuống dòng tương ứng.\n"
-            f"4. Dịch hoàn toàn sang {tgt_name}, KHÔNG để sót từ ngoại ngữ (trừ tên riêng / mã kỹ thuật / đơn vị đo).\n"
+            f"4. Dịch hoàn toàn sang {tgt_name}, KHÔNG để sót từ ngôn ngữ gốc (trừ tên riêng / mã kỹ thuật / đơn vị đo). Với từ mượn kỹ thuật phiên âm tiếng Việt (vd 'geji' = ゲージ/gauge, 'cômi' = コミュテータ/commutator) hãy dịch sang đúng thuật ngữ chuẩn của {tgt_name}.\n"
             f"5. Nếu một chuỗi đã là số/ký hiệu hoặc đã đúng là {tgt_name} thì giữ nguyên.\n"
             f"{glossary_block}\n"
             f"Dữ liệu JSON cần dịch:\n{payload}"
@@ -450,9 +489,11 @@ class DocumentTranslator:
             if compact_dt:
                 norm_to_tgt[norm] = compact_dt
                 continue
-            if self.use_glossary and norm in self.glossary:
-                norm_to_tgt[norm] = self.glossary[norm]
-                continue
+            if self.use_glossary:
+                g_hit = self.glossary.get(norm) or self._glossary_lower.get(norm.lower())
+                if g_hit:
+                    norm_to_tgt[norm] = g_hit
+                    continue
             if self.use_cache:
                 cached = self.cache.get(self.source_lang, self.target_lang, norm)
                 if cached:
@@ -505,8 +546,10 @@ class DocumentTranslator:
             translated = norm_to_tgt.get(norm)
             if not translated:
                 continue
-            lead = " " if raw.startswith(" ") else ""
-            trail = " " if raw.endswith(" ") else ""
-            final_map[raw] = f"{lead}{translated}{trail}"
+            lead_nl = "\n" if raw.startswith("\n") else ""
+            trail_nl = "\n" if raw.endswith("\n") else ""
+            lead_sp = " " if (not lead_nl and raw.startswith(" ")) else ""
+            trail_sp = " " if (not trail_nl and raw.endswith(" ")) else ""
+            final_map[raw] = f"{lead_nl}{lead_sp}{translated}{trail_sp}{trail_nl}"
 
         return final_map
