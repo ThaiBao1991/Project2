@@ -1,0 +1,51 @@
+{
+	"folders": [
+		{
+			"name": "IntramartForTB",
+			"path": "IntramartForTB"
+		},
+		{
+			"name": "TransferDocument",
+			"path": "TransferDocument"
+		},
+		{
+			"name": "PrivateWorkingData",
+			"path": "PrivateWorkingData"
+		},
+		{
+			"name": "QuanLyCongViecNhom",
+			"path": "../Python Tutorial/GravityCode/MBC/QuanLyCongViecNhom"
+		},
+		{
+			"name": "Project 2",
+			"path": "."
+		},
+		{
+			"name": "LocalAI",
+			"path": "../Python Tutorial/GravityCode/MBC/LocalAI"
+		},
+		{
+			"name": "AskCpl",
+			"path": "../Python Tutorial/GravityCode/Download/AskCpl"
+		},
+		{
+			"name": "StamptAuto",
+			"path": "../Python Tutorial/GravityCode/MBC/StamptAuto"
+		},
+		{
+			"name": "GravityCode",
+			"path": "../Python Tutorial/GravityCode"
+		},
+		{
+			"name": "DeThi",
+			"path": "../Python Tutorial/GravityCode/MBC/DeThi"
+		},
+		{
+			"name": "Python Tutorial",
+			"path": "../Python Tutorial"
+		}
+	],
+	"settings": {
+		"python-envs.defaultEnvManager": "ms-python.python:system"
+	}
+}

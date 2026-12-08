@@ -51,7 +51,10 @@ from part1_bo234_crawler import (
     _STRONG_INTRAMART_LOGIN_MARKERS,
     _atomic_hardlink_or_copy,
     _commit_tmp_to_canonical_vault,
+    _load_redownload_uid_set,
+    _normalize_update_file_mode,
     _seed_canonical_vault_indexes,
+    _seed_ever_downloaded_urls,
     _shared_tmp_dir,
     count_excel_export_rows,
     encode_attachment_url,
@@ -66,6 +69,7 @@ from part1_bo234_exporter import (
     atomic_write_text,
     init_catalog_db,
     make_attachment_uid,
+    mark_missing_records_inactive,
     upsert_records,
 )
 from parts_all_exporter import (
@@ -600,12 +604,86 @@ def _resolve_table_headers_and_rows(
     return headers, data_trs
 
 
+_EMPTY_REV_PDF_RE = re.compile(r"(?:^|[\s/%])REV\s*\.[A-Za-z0-9]{2,5}$", re.IGNORECASE)
+_HTML_COMMENT_STATUS_RE = re.compile(
+    r"<!--(?:(?!-->).)*?(Đang\s+sử\s+dụng|Đang\s+hiệu\s+lực|Đã\s+hủy|Không\s+còn\s+sử\s+dụng|Không\s+sử\s+dụng)(?:(?!-->).)*?-->",
+    re.IGNORECASE | re.DOTALL,
+)
+_EMPTY_TABLE_NOTICE_MARKERS: Tuple[str, ...] = (
+    "khong tim thay du lieu",
+    "khong tim thay",
+    "khong co du lieu",
+    "no data found",
+    "no record found",
+)
+
+
+def _normalize_intramart_share_key(url: str) -> str:
+    """Normalize equivalent Intramart virtual-share URLs (`vdm-wts07/A .../` vs `TLCTSX/`) for per-record dedup."""
+    raw = unquote(str(url or "").strip()).replace("\\", "/")
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    path_low = re.sub(r"/+", "/", parsed.path.strip()).lower()
+    # Both `/vdm-wts07/a 生産指示書類-tai lieu chi thi san xuat/<subpath>` and `/tlctsx/<subpath>` map to the same share root
+    m_sub = re.search(r"/(24\.control\s*plan.*)$", path_low, re.IGNORECASE)
+    if m_sub:
+        return m_sub.group(1).strip("/")
+    for marker in ("/tlctsx/", "tai lieu chi thi san xuat/"):
+        pos = path_low.find(marker)
+        if pos >= 0:
+            return path_low[pos + len(marker) :].strip("/")
+    return f"{parsed.netloc.lower()}/{path_low.lstrip('/')}"
+
+
+def _is_bogus_intramart_href(
+    raw_href: str,
+    abs_url: str = "",
+    link_text: str = "",
+    link_title: str = "",
+    has_img: bool = False,
+) -> bool:
+    """Return True for broken JSP `null*` links, blank `REV .pdf` placeholders, `/imart/1`, and invisible empty `<a>` tags."""
+    href = (raw_href or "").strip()
+    if not href or href.startswith("#") or href.lower().startswith("javascript:"):
+        return True
+
+    href_unq = unquote(href).strip()
+    href_low = href_unq.lower()
+    abs_unq = unquote(abs_url or "").strip()
+    abs_low = abs_unq.lower()
+
+    # 1. JSP null-concatenation bug (`href="null<Code> REV .pdf"` -> `/imart/null...`)
+    if href_low.startswith("null") or "/imart/null" in href_low or "/imart/null" in abs_low:
+        return True
+
+    # 2. Empty filename `/.pdf` or broken `/imart/1` placeholder
+    if href_low.endswith("/.pdf") or abs_low.endswith("/.pdf"):
+        return True
+    if href_unq in ("1", "/imart/1") or abs_low.rstrip("/").endswith("/imart/1"):
+        return True
+
+    # 3. Blank revision placeholder (`... REV .pdf` or `-` cell pointing to `CHO CONG NHAN/* REV .pdf`)
+    if _EMPTY_REV_PDF_RE.search(href_unq) or _EMPTY_REV_PDF_RE.search(abs_unq):
+        return True
+    if link_text.strip() == "-" and "cho cong nhan" in fold_vietnamese_text(abs_unq or href_unq):
+        if re.search(r"\brev\s*\.[a-z0-9]+$", abs_unq or href_unq, re.IGNORECASE):
+            return True
+
+    # 4. Completely invisible `<a>   </a>` tag (no visible text, no title, no icon/image)
+    if not link_text.strip() and not link_title.strip() and not has_img:
+        return True
+
+    return False
+
+
 def _extract_row_links_and_details(
     tr: Any, subsystem_code: str, row_label: str = ""
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     attachments: List[Dict[str, Any]] = []
     detail_doc_ids: List[str] = []
     seen_urls: set[str] = set()
+    seen_share_keys: set[str] = set()
 
     def _scan_js_for_detail_or_url(js_str: str, title_hint: str = "") -> None:
         if not js_str:
@@ -618,9 +696,19 @@ def _extract_row_links_and_details(
             win_raw = m.group(1).strip()
             if win_raw and not win_raw.startswith("#") and not win_raw.lower().startswith("javascript:"):
                 abs_u = urljoin(INTRAMART_IMART_BASE, win_raw)
+                if _is_bogus_intramart_href(win_raw, abs_u, link_text=title_hint or "open", has_img=True):
+                    continue
                 enc_u = encode_attachment_url(abs_u)
-                if enc_u and enc_u not in seen_urls and "default.portal" not in enc_u.lower():
+                share_k = _normalize_intramart_share_key(enc_u) if subsystem_code == "part9_cpfmea" else ""
+                if (
+                    enc_u
+                    and enc_u not in seen_urls
+                    and (not share_k or share_k not in seen_share_keys)
+                    and "default.portal" not in enc_u.lower()
+                ):
                     seen_urls.add(enc_u)
+                    if share_k:
+                        seen_share_keys.add(share_k)
                     t_val = title_hint or row_label
                     orig_n = _derive_filename_from_url(abs_u, t_val, len(attachments))
                     attachments.append(
@@ -645,6 +733,7 @@ def _extract_row_links_and_details(
         onclick_val = (a_tag.get("onclick") or "").strip()
         link_title = _clean_text(a_tag.get("title"))
         link_text = _clean_text(a_tag.get_text(" ", strip=True))
+        has_img = a_tag.find("img") is not None
         title_val = link_title or link_text or row_label
         _scan_js_for_detail_or_url(raw_href, title_val)
         _scan_js_for_detail_or_url(onclick_val, title_val)
@@ -653,10 +742,22 @@ def _extract_row_links_and_details(
             continue
 
         abs_url = urljoin(INTRAMART_IMART_BASE, raw_href)
+        if _is_bogus_intramart_href(
+            raw_href=raw_href,
+            abs_url=abs_url,
+            link_text=link_text,
+            link_title=link_title,
+            has_img=has_img,
+        ):
+            continue
+
         encoded_url = encode_attachment_url(abs_url)
-        if not encoded_url or encoded_url in seen_urls:
+        share_k = _normalize_intramart_share_key(encoded_url) if subsystem_code == "part9_cpfmea" else ""
+        if not encoded_url or encoded_url in seen_urls or (share_k and share_k in seen_share_keys):
             continue
         seen_urls.add(encoded_url)
+        if share_k:
+            seen_share_keys.add(share_k)
 
         orig_name = _derive_filename_from_url(abs_url, title_val, len(attachments))
 
@@ -694,6 +795,9 @@ def _map_columns_to_record_fields(
     department = ""
     status = ""
     issue_date = ""
+    product_type = ""
+    customer = ""
+    req_content = ""
     spec_parts: List[str] = []
 
     for idx, val in enumerate(cells):
@@ -711,8 +815,42 @@ def _map_columns_to_record_fields(
         if val:
             spec_parts.append(f"{hdr_clean}: {val}")
 
-        if not val:
+        if not val or val == "-":
             continue
+
+        # Explicit Part 10 (`PPAP`) column disambiguation (`Mã số S/S`, `Chủng loại`, `Tên khách hàng`, etc.)
+        if subsystem_code == "part10_ppap":
+            if "ma so s/s" in folded or folded in ("ma so ss", "s/s"):
+                item_code = val
+                continue
+            if "chung loai" in folded:
+                product_type = val
+                continue
+            if "tu vnm" in folded or "dgm" in folded or "ma ppap" in folded:
+                doc_no = val
+                continue
+            if "soan thao ban dau" in folded:
+                manage_no = val
+                continue
+            if "khach hang" in folded or "customer" in folded:
+                customer = val
+                continue
+            if "noi dung yeu cau" in folded:
+                req_content = val
+                continue
+            if "ngay gui" in folded:
+                issue_date = val
+                continue
+            if not issue_date and "ky han" in folded:
+                issue_date = val
+                continue
+
+        if "khach hang" in folded or "customer" in folded:
+            if not customer:
+                customer = val
+            continue
+        if "chung loai" in folded and not product_type:
+            product_type = val
 
         if not status and any(k in folded for k in ("trang thai", "tinh trang", "status", "hieu luc", "phe duyet")):
             status = val
@@ -720,6 +858,11 @@ def _map_columns_to_record_fields(
             issue_date = val
         elif not department and any(k in folded for k in ("bo mon", "phong ban", "dept", "department", "noi phat hanh", "noi ap dung", "bo phan")):
             department = val
+        elif not item_code and any(
+            k in folded
+            for k in ("ma so s/s", "ma so motor", "ma hang", "ma san pham", "item code", "part no", "part code", "ma linh kien", "linh kien", "model", "passcode", "rotor")
+        ):
+            item_code = val
         elif not doc_no and any(
             k in folded
             for k in (
@@ -743,30 +886,36 @@ def _map_columns_to_record_fields(
             k in folded for k in ("so quan ly", "ma quan ly", "manage", "cp line", "cp-line", "request", "control")
         ):
             manage_no = val
-        elif not item_code and any(
-            k in folded
-            for k in ("ma hang", "ma san pham", "item code", "part no", "part code", "ma linh kien", "linh kien", "model", "passcode", "rotor")
-        ):
-            item_code = val
         elif not title and any(
             k in folded for k in ("ten", "tieu de", "noi dung", "title", "subject", "description", "hang muc")
         ):
             title = val
 
     # Subsystem-specific fallbacks when headers are sparse/generic
-    if not doc_no and len(cells) > 1 and cells[1]:
-        doc_no = cells[1]
-    if not title:
-        for att in attachments:
-            if att.get("title"):
-                title = str(att["title"])
-                break
-    if not title:
-        title = " - ".join(p for p in (doc_no, item_code, manage_no) if p) or f"{subsystem_code}_{scope}"
-    if not status and scope == "cancelled":
-        status = "Đã hủy"
-    elif not status and scope == "active":
-        status = "Đang hiệu lực"
+    if subsystem_code == "part10_ppap":
+        if not doc_no and manage_no:
+            doc_no = manage_no
+        title_parts = [p for p in (item_code, doc_no or manage_no, req_content, customer) if p and p != "-"]
+        title = " - ".join(title_parts) if title_parts else (doc_no or item_code or "PPAP")
+    else:
+        if not doc_no and len(cells) > 1 and cells[1] and cells[1] != "-":
+            doc_no = cells[1]
+        if not title:
+            for att in attachments:
+                t_cand = str(att.get("title") or "").strip()
+                if t_cand and fold_vietnamese_text(t_cand) not in ("xem", "[xem]", "xem pdf", "xem thu muc"):
+                    title = t_cand
+                    break
+        if not title:
+            title = " - ".join(p for p in (doc_no, item_code, manage_no) if p) or f"{subsystem_code}_{scope}"
+
+    if status in ("", "-"):
+        if scope == "cancelled":
+            status = "Đã hủy"
+        elif scope == "active":
+            status = "Đang hiệu lực"
+        else:
+            status = ""
 
     spec_summary = " | ".join(spec_parts[:10])
     fingerprint_cols = [
@@ -797,6 +946,10 @@ def _map_columns_to_record_fields(
         "stt": stt,
         "columns": columns_dict,
     }
+    if product_type:
+        extra["product_type"] = product_type
+    if customer:
+        extra["customer"] = customer
     if detail_doc_ids:
         extra["detail_doc_ids"] = detail_doc_ids
 
@@ -819,71 +972,187 @@ def _map_columns_to_record_fields(
 
 
 def _parse_part9_cpfmea_page(html_text: str, scope: str = "default") -> Dict[str, Any]:
-    """Parse Part 9 (`CP - FMEA`, `#tblList` paired rows + `viewDetail(docId)`)."""
-    base_parsed = parse_search_page(html_text)
+    """Parse Part 9 (`CP - FMEA`, `#tblList` paired rows + `viewDetail(docId)`) with exact 10-column layout."""
     soup = BeautifulSoup(html_text, "lxml")
+    current_page, total_pages, expected_count = _extract_pagination(soup)
     tbl_list = soup.find(id="tblList") or soup
     summary_rows = tbl_list.find_all("tr", attrs={"name": "list_item"})
 
-    records: List[Dict[str, Any]] = []
-    for idx, rec in enumerate(base_parsed["records"]):
-        detail_doc_ids: List[str] = []
-        extra_atts: List[Dict[str, Any]] = list(rec.get("attachments") or [])
-        if idx < len(summary_rows):
-            s_tr = summary_rows[idx]
-            atts_s, doc_ids_s = _extract_row_links_and_details(s_tr, "part9_cpfmea", rec.get("title") or "")
-            detail_doc_ids.extend(doc_ids_s)
-            d_tr = s_tr.find_next_sibling("tr")
-            if d_tr is not None and (
-                (d_tr.get("name") or "").strip().lower() == "item"
-                or "item-row" in [c.lower() for c in (d_tr.get("class") or [])]
-            ):
-                atts_d, doc_ids_d = _extract_row_links_and_details(
-                    d_tr, "part9_cpfmea", rec.get("title") or ""
-                )
-                for did in doc_ids_d:
-                    if did not in detail_doc_ids:
-                        detail_doc_ids.append(did)
-                existing_urls = {a.get("source_url") for a in extra_atts}
-                for a in atts_d:
-                    if a.get("source_url") not in existing_urls:
-                        extra_atts.append(a)
-                        existing_urls.add(a.get("source_url"))
-            for a in atts_s:
-                if a.get("source_url") not in {x.get("source_url") for x in extra_atts}:
-                    extra_atts.append(a)
+    page_doc_status = "Đang sử dụng"
+    status_sel = soup.find("select", attrs={"name": "cboStatus"})
+    if status_sel is not None:
+        opt_sel = status_sel.find("option", selected=True)
+        if opt_sel is not None:
+            opt_txt = _clean_text(opt_sel.get_text(" ", strip=True))
+            if opt_txt and opt_txt != "--":
+                page_doc_status = opt_txt
 
-        rec_copy = dict(rec)
-        rec_copy["subsystem_code"] = "part9_cpfmea"
-        rec_copy["source_url"] = PART_SPECS["part9_cpfmea"]["scopes"][0]["search_url"]
-        rec_copy["attachments"] = extra_atts
-        rec_copy["detail_doc_ids"] = detail_doc_ids
-        extra_dict = dict(rec_copy.get("extra") or {})
-        extra_dict["scope"] = scope
+    part9_headers = [
+        "STT",
+        "Mã số Motor",
+        "CP Code",
+        "FMEA Code",
+        "History",
+        "Tên khách hàng",
+        "Flow Chart",
+        "D-FMEA",
+        "KHSX",
+        "Chi tiết",
+    ]
+    header_tr = tbl_list.find("tr")
+    if header_tr is not None:
+        ths = header_tr.find_all("th")
+        if len(ths) >= 9:
+            part9_headers = [_clean_text(th.get_text(" ", strip=True)) or f"col_{i}" for i, th in enumerate(ths)]
+
+    records: List[Dict[str, Any]] = []
+    for s_tr in summary_rows:
+        inner_tr = s_tr.find("tr")
+        tds = inner_tr.find_all("td", recursive=False) if inner_tr is not None else s_tr.find_all("td", recursive=False)
+        cells = [_clean_text(td.get_text(" ", strip=True)) for td in tds]
+        if not any(cells):
+            continue
+        if fold_vietnamese_text(" ".join(cells)) in _EMPTY_TABLE_NOTICE_MARKERS:
+            continue
+
+        def _cell(i: int) -> str:
+            if i < len(cells):
+                v = cells[i].strip()
+                return "" if v == "-" else v
+            return ""
+
+        stt = _cell(0)
+        motor_code = _cell(1)
+        cp_code = _cell(2)
+        fmea_code = _cell(3)
+        history_val = _cell(4)
+        customer_val = _cell(5)
+        flowchart_val = _cell(6)
+        dfmea_val = _cell(7)
+        khsx_val = _cell(8)
+
+        product_type = motor_code.split("-", 1)[0].strip() if "-" in motor_code else motor_code[:7].strip()
+        title_parts = [p for p in (motor_code, cp_code or fmea_code, customer_val) if p]
+        title = " - ".join(title_parts) if title_parts else (motor_code or cp_code or "CP-FMEA")
+
+        atts_s, doc_ids_s = _extract_row_links_and_details(s_tr, "part9_cpfmea", title)
+        detail_doc_ids: List[str] = list(doc_ids_s)
+        merged_atts: List[Dict[str, Any]] = list(atts_s)
+        seen_urls = {str(a.get("source_url") or "") for a in merged_atts}
+        seen_shares = {
+            _normalize_intramart_share_key(str(a.get("source_url") or ""))
+            for a in merged_atts
+            if a.get("source_url")
+        }
+
+        component_codes: List[str] = []
+        d_tr = s_tr.find_next_sibling("tr")
+        if d_tr is not None and (
+            (d_tr.get("name") or "").strip().lower() == "item"
+            or "item-row" in [c.lower() for c in (d_tr.get("class") or [])]
+        ):
+            for tbl_item in d_tr.select("table.tblItem"):
+                for item_tr in tbl_item.find_all("tr"):
+                    item_tds = item_tr.find_all("td", recursive=False)
+                    if item_tds:
+                        c_lbl = _clean_text(item_tds[0].get_text(" ", strip=True))
+                        if c_lbl and c_lbl not in ("-", "O", "o") and c_lbl not in component_codes:
+                            component_codes.append(c_lbl)
+
+            atts_d, doc_ids_d = _extract_row_links_and_details(d_tr, "part9_cpfmea", title)
+            for did in doc_ids_d:
+                if did not in detail_doc_ids:
+                    detail_doc_ids.append(did)
+            for a in atts_d:
+                u = str(a.get("source_url") or "")
+                sk = _normalize_intramart_share_key(u)
+                if u and u not in seen_urls and (not sk or sk not in seen_shares):
+                    merged_atts.append(a)
+                    seen_urls.add(u)
+                    if sk:
+                        seen_shares.add(sk)
+
+        columns_dict: Dict[str, str] = {}
+        for idx_c, raw_v in enumerate(cells):
+            h_name = part9_headers[idx_c] if idx_c < len(part9_headers) else f"col_{idx_c}"
+            if h_name != "Chi tiết":
+                columns_dict[h_name] = raw_v
+
+        spec_chunks = []
+        for lbl, val in (
+            ("CP Code", cp_code),
+            ("FMEA Code", fmea_code),
+            ("Khách hàng", customer_val),
+            ("History", history_val),
+            ("Flow Chart", flowchart_val),
+            ("D-FMEA", dfmea_val),
+            ("KHSX", khsx_val),
+        ):
+            if val:
+                spec_chunks.append(f"{lbl}: {val}")
+        spec_summary = " | ".join(spec_chunks)
+
+        doc_no = fmea_code or cp_code
+        manage_no = cp_code
+
+        extra_dict: Dict[str, Any] = {
+            "scope": scope,
+            "stt": stt,
+            "product_type": product_type,
+            "customer": customer_val,
+            "khsx_status": khsx_val,
+            "flow_chart": flowchart_val,
+            "d_fmea": dfmea_val,
+            "history": history_val,
+            "columns": columns_dict,
+        }
+        if component_codes:
+            extra_dict["component_codes"] = component_codes
         if detail_doc_ids:
             extra_dict["detail_doc_ids"] = detail_doc_ids
-        rec_copy["extra"] = extra_dict
 
         uid_parts = (
             "part9_cpfmea",
             scope,
-            str(rec_copy.get("doc_no") or ""),
-            str(rec_copy.get("manage_no") or ""),
-            str(rec_copy.get("item_code") or ""),
-            str(rec_copy.get("title") or ""),
-            str(rec_copy.get("department") or ""),
-            str(rec_copy.get("status") or ""),
-            str(rec_copy.get("spec_summary") or ""),
+            doc_no,
+            manage_no,
+            motor_code,
+            title,
+            "",
+            page_doc_status,
+            spec_summary,
             "|".join(detail_doc_ids),
         )
-        rec_copy["record_uid"] = hashlib.sha1("\x1f".join(uid_parts).encode("utf-8")).hexdigest()
-        records.append(rec_copy)
+        record_uid = hashlib.sha1("\x1f".join(uid_parts).encode("utf-8")).hexdigest()
+
+        records.append(
+            {
+                "record_uid": record_uid,
+                "subsystem_code": "part9_cpfmea",
+                "source_url": PART_SPECS["part9_cpfmea"]["scopes"][0]["search_url"],
+                "item_code": motor_code,
+                "manage_no": manage_no,
+                "doc_no": doc_no,
+                "title": title,
+                "spec_summary": spec_summary,
+                "department": "",
+                "status": page_doc_status,
+                "issue_date": "",
+                "khsx_status": khsx_val,
+                "extra": extra_dict,
+                "attachments": merged_atts,
+                "detail_doc_ids": detail_doc_ids,
+            }
+        )
+
+    if total_pages is None:
+        total_pages = 1 if records else 0
 
     return {
         "records": records,
-        "current_page": base_parsed["current_page"],
-        "total_pages": base_parsed["total_pages"],
-        "expected_count": base_parsed["expected_count"],
+        "current_page": current_page,
+        "total_pages": total_pages,
+        "expected_count": expected_count,
     }
 
 
@@ -929,6 +1198,14 @@ def parse_subsystem_search_page(
             cells = [_clean_text(td.get_text(" ", strip=True)) for td in tds]
             if not any(cells):
                 continue
+            joined_folded = fold_vietnamese_text(" ".join(c for c in cells if c))
+            if len(tds) <= 2 and any(m in joined_folded for m in _EMPTY_TABLE_NOTICE_MARKERS):
+                continue
+            if len(tds) == 1 and tds[0].get("colspan") and any(m in joined_folded for m in _EMPTY_TABLE_NOTICE_MARKERS):
+                continue
+            if sub.code == "part6_fvdm_fmab" and len(tds) < 4 and not (cells[0].isdigit()):
+                # Malformed split HTML fragment (`title="Xem PDF"` orphan cell)
+                continue
             attachments, detail_doc_ids = _extract_row_links_and_details(tr, sub.code)
             rec = _map_columns_to_record_fields(
                 subsystem_code=sub.code,
@@ -938,6 +1215,13 @@ def parse_subsystem_search_page(
                 attachments=attachments,
                 detail_doc_ids=detail_doc_ids,
             )
+            if sub.code == "part6_fvdm_fmab" and not rec.get("status"):
+                m_comment = _HTML_COMMENT_STATUS_RE.search(str(tr))
+                if m_comment:
+                    comment_stat = _clean_text(m_comment.group(1))
+                    rec["status"] = comment_stat
+                    if isinstance(rec.get("extra"), dict) and isinstance(rec["extra"].get("columns"), dict):
+                        rec["extra"]["columns"]["Tình trạng"] = comment_stat
             # Attach exact scope search URL
             for sc in spec["scopes"]:
                 if sc["scope"] == scope:
@@ -966,10 +1250,18 @@ def parse_detail_popup_html(subsystem_code: str, html_text: str) -> Dict[str, An
     attachments: List[Dict[str, Any]] = []
     seen_urls: set[str] = set()
 
-    def _add_url(raw_url: str, title_val: str) -> None:
+    def _add_url(raw_url: str, title_val: str, has_img: bool = True) -> None:
         if not raw_url or raw_url.startswith("#") or raw_url.lower().startswith("javascript:"):
             return
         abs_url = urljoin(INTRAMART_IMART_BASE, raw_url)
+        if _is_bogus_intramart_href(
+            raw_href=raw_url,
+            abs_url=abs_url,
+            link_text=title_val,
+            link_title=title_val,
+            has_img=has_img,
+        ):
+            return
         encoded = encode_attachment_url(abs_url)
         if not encoded or encoded in seen_urls:
             return
@@ -991,10 +1283,13 @@ def parse_detail_popup_html(subsystem_code: str, html_text: str) -> Dict[str, An
     for a_tag in soup.find_all("a"):
         raw_href = (a_tag.get("href") or "").strip()
         onclick_val = (a_tag.get("onclick") or "").strip()
-        title_val = _clean_text(a_tag.get("title") or a_tag.get_text(" ", strip=True))
-        _add_url(raw_href, title_val)
+        link_title = _clean_text(a_tag.get("title"))
+        link_text = _clean_text(a_tag.get_text(" ", strip=True))
+        title_val = link_title or link_text
+        has_img = a_tag.find("img") is not None
+        _add_url(raw_href, title_val, has_img=has_img)
         for m in _WINDOW_OPEN_URL_RE.finditer(onclick_val):
-            _add_url(m.group(1).strip(), title_val)
+            _add_url(m.group(1).strip(), title_val or "popup", has_img=True)
 
     extra_fields: Dict[str, str] = {}
     for tr in soup.find_all("tr"):
@@ -1124,6 +1419,8 @@ class PartsAllCrawler:
         max_pages: Optional[int] = None,
         limit: Optional[int] = None,
         allow_zero_delay_for_test: bool = False,
+        update_file_mode: str = "new_only",
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> None:
         cfg = load_config()
         self.storage_dir = Path(storage_dir) if storage_dir is not None else Path(cfg.storage_dir)
@@ -1137,7 +1434,12 @@ class PartsAllCrawler:
         self.session = session
         self.file_session = file_session
         self.min_free_gb = float(min_free_gb)
-        self.incremental = bool(incremental)
+        eff_mode, eff_inc = _normalize_update_file_mode(
+            update_file_mode, incremental=bool(incremental)
+        )
+        self.incremental = eff_inc
+        self.update_file_mode = eff_mode
+        self.redownload_uids: List[str] = sorted(_load_redownload_uid_set(redownload_uids))
         self.skip_detail_popups = bool(skip_detail_popups)
         self.skip_scan = bool(skip_scan)
         self.skip_vdm_attachments = bool(skip_vdm_attachments)
@@ -1337,7 +1639,7 @@ class PartsAllCrawler:
         with contextlib.closing(_connect_db(db_path)) as conn:
             rows = conn.execute(
                 """
-                SELECT a.*, r.item_code, r.manage_no, r.doc_no
+                SELECT a.*, r.item_code, r.manage_no, r.doc_no, r.doc_status
                 FROM attachments a
                 JOIN catalog_records r ON r.record_uid = a.record_uid
                 WHERE a.subsystem_code = ?
@@ -1353,6 +1655,8 @@ class PartsAllCrawler:
         row_keys = rows[0].keys() if rows else ()
         has_sha = "sha256" in row_keys
         has_canon = "canonical_uid" in row_keys
+        has_ever = "ever_downloaded" in row_keys
+        has_doc_status = "doc_status" in row_keys
         for row in rows:
             status = (row["download_status"] or "").strip()
             local_rel = (row["local_relpath"] or "").strip()
@@ -1360,6 +1664,10 @@ class PartsAllCrawler:
             exists_ok = bool(resolved is not None and resolved.is_file())
             if not include_existing_ok and status == "ok" and exists_ok:
                 continue
+            canon_val = (row["canonical_uid"] or "") if has_canon else ""
+            ever_val = int(row["ever_downloaded"] or 0) if has_ever else 0
+            if not ever_val and (status == "ok" or canon_val):
+                ever_val = 1
             items.append(
                 {
                     "att_uid": row["att_uid"],
@@ -1367,12 +1675,14 @@ class PartsAllCrawler:
                     "item_code": row["item_code"] or "",
                     "manage_no": row["manage_no"] or "",
                     "doc_no": row["doc_no"] or "",
+                    "doc_status": (row["doc_status"] or "") if has_doc_status else "",
                     "original_filename": row["original_filename"] or "",
                     "source_url": row["source_url"] or "",
                     "local_relpath": local_rel,
                     "file_size": row["file_size"],
                     "sha256": (row["sha256"] or "") if has_sha else "",
-                    "canonical_uid": (row["canonical_uid"] or "") if has_canon else "",
+                    "canonical_uid": canon_val,
+                    "ever_downloaded": ever_val,
                     "remote_etag": (row["remote_etag"] or ""),
                     "remote_last_modified": (row["remote_last_modified"] or ""),
                     "download_status": status or "pending",
@@ -1488,6 +1798,7 @@ class PartsAllCrawler:
                         remote_etag = CASE WHEN ? IS NOT NULL THEN ? ELSE remote_etag END,
                         remote_last_modified = CASE WHEN ? IS NOT NULL THEN ? ELSE remote_last_modified END,
                         canonical_uid = CASE WHEN ? IS NOT NULL THEN ? ELSE canonical_uid END,
+                        ever_downloaded = CASE WHEN ? = 'ok' THEN 1 ELSE ever_downloaded END,
                         download_status = ?,
                         http_status = ?,
                         error_message = ?,
@@ -1505,6 +1816,7 @@ class PartsAllCrawler:
                         remote_last_modified or "",
                         canonical_uid,
                         canonical_uid or "",
+                        download_status,
                         download_status,
                         http_status,
                         error_message,
@@ -1708,30 +2020,49 @@ class PartsAllCrawler:
             except requests.RequestException as exc:
                 logger.warning("Excel export request failed for %s: %s", subsystem_code, exc)
 
-        # Preserve existing ok attachment status across re-scans when incremental
+        # Preserve existing ok / ever_downloaded attachment status across re-scans when incremental
         existing_ok: Dict[str, sqlite3.Row] = {}
+        existing_by_url: Dict[str, sqlite3.Row] = {}
+        canon_by_url: Dict[str, sqlite3.Row] = {}
         existing_ok_urls_by_rec: Dict[str, List[str]] = {}
         if preserve_ok_status:
             with contextlib.closing(_connect_db(db_path)) as conn:
                 ok_rows = conn.execute(
                     """
                     SELECT att_uid, record_uid, source_url, local_relpath, file_size, sha256,
-                           remote_etag, remote_last_modified, canonical_uid, http_status, downloaded_at
+                           remote_etag, remote_last_modified, canonical_uid,
+                           ever_downloaded, download_status, http_status, downloaded_at
                     FROM attachments
-                    WHERE subsystem_code = ? AND download_status = 'ok' AND local_relpath != ''
+                    WHERE subsystem_code = ?
+                      AND (download_status = 'ok' OR ever_downloaded = 1)
+                    ORDER BY CASE WHEN download_status = 'ok' THEN 0 ELSE 1 END,
+                             downloaded_at DESC, att_uid ASC
                     """,
                     (subsystem_code,),
                 ).fetchall()
+                cf_rows = conn.execute(
+                    """
+                    SELECT canonical_uid, canonical_relpath, sha256, size_bytes, etag,
+                           last_modified, primary_url, ever_downloaded, updated_at
+                    FROM canonical_files
+                    WHERE ever_downloaded = 1 AND primary_url != ''
+                    """
+                ).fetchall()
             for row in ok_rows:
-                resolved_ok = _resolve_under_root(ws["root"], row["local_relpath"] or "")
-                if resolved_ok is not None and resolved_ok.is_file():
-                    existing_ok[row["att_uid"]] = row
-                    rec_u = row["record_uid"]
-                    src_u = encode_attachment_url((row["source_url"] or "").strip())
-                    if src_u:
-                        existing_ok_urls_by_rec.setdefault(rec_u, []).append(src_u)
+                existing_ok[row["att_uid"]] = row
+                rec_u = row["record_uid"]
+                src_u = encode_attachment_url((row["source_url"] or "").strip())
+                if src_u:
+                    existing_ok_urls_by_rec.setdefault(rec_u, []).append(src_u)
+                    existing_by_url.setdefault(src_u, row)
+            for cf in cf_rows:
+                p_u = encode_attachment_url((cf["primary_url"] or "").strip())
+                if p_u:
+                    canon_by_url.setdefault(p_u, cf)
 
         total_records_fetched = len(state.completed_record_uids)
+        scanned_from_start = not bool(state.completed_scopes) and state.current_page == 0
+        seen_scan_uids: List[str] = []
         all_scopes_complete = True
         is_multi_scope = len(spec["scopes"]) > 1
         prev_expected_total = int(state.expected_count or 0) if is_multi_scope and state.completed_scopes else 0
@@ -1996,7 +2327,7 @@ class PartsAllCrawler:
                                         existing_urls.add(att["source_url"])
 
                 if page_records:
-                    if preserve_ok_status and existing_ok:
+                    if preserve_ok_status and (existing_ok or existing_by_url or canon_by_url):
                         for rec in page_records:
                             rec_uid = rec["record_uid"]
                             rec_child_urls = existing_ok_urls_by_rec.get(rec_uid, [])
@@ -2014,17 +2345,32 @@ class PartsAllCrawler:
                                     index=a_idx,
                                     att_uid=att.get("att_uid") or "",
                                 )
-                                prev_row = existing_ok.get(a_uid)
+                                prev_row = existing_ok.get(a_uid) or (
+                                    existing_by_url.get(att_url_norm) if att_url_norm else None
+                                )
                                 if prev_row is not None:
                                     att["download_status"] = "ok"
-                                    att["local_relpath"] = prev_row["local_relpath"]
+                                    att["ever_downloaded"] = 1
+                                    att["local_relpath"] = prev_row["local_relpath"] or ""
                                     att["file_size"] = prev_row["file_size"]
-                                    att["sha256"] = prev_row["sha256"]
-                                    att["remote_etag"] = prev_row["remote_etag"]
-                                    att["remote_last_modified"] = prev_row["remote_last_modified"]
-                                    att["canonical_uid"] = prev_row["canonical_uid"]
+                                    att["sha256"] = prev_row["sha256"] or ""
+                                    att["remote_etag"] = prev_row["remote_etag"] or ""
+                                    att["remote_last_modified"] = prev_row["remote_last_modified"] or ""
+                                    att["canonical_uid"] = prev_row["canonical_uid"] or ""
                                     att["http_status"] = prev_row["http_status"]
-                                    att["downloaded_at"] = prev_row["downloaded_at"]
+                                    att["downloaded_at"] = prev_row["downloaded_at"] or ""
+                                elif att_url_norm and att_url_norm in canon_by_url:
+                                    cf_row = canon_by_url[att_url_norm]
+                                    att["download_status"] = "ok"
+                                    att["ever_downloaded"] = 1
+                                    att["local_relpath"] = cf_row["canonical_relpath"] or ""
+                                    att["file_size"] = cf_row["size_bytes"]
+                                    att["sha256"] = cf_row["sha256"] or ""
+                                    att["remote_etag"] = cf_row["etag"] or ""
+                                    att["remote_last_modified"] = cf_row["last_modified"] or ""
+                                    att["canonical_uid"] = cf_row["canonical_uid"] or ""
+                                    att["http_status"] = 200
+                                    att["downloaded_at"] = cf_row["updated_at"] or ""
                                 filtered_atts.append(att)
                             rec["attachments"] = filtered_atts
 
@@ -2032,6 +2378,7 @@ class PartsAllCrawler:
                     scope_fetched_records += len(page_records)
                     for rec in page_records:
                         uid = rec["record_uid"]
+                        seen_scan_uids.append(uid)
                         if uid not in state.completed_record_uids:
                             state.completed_record_uids.append(uid)
                     total_records_fetched = len(state.completed_record_uids)
@@ -2068,6 +2415,25 @@ class PartsAllCrawler:
             else:
                 all_scopes_complete = False
                 break
+
+        if (
+            all_scopes_complete
+            and scanned_from_start
+            and max_pages is None
+            and max_records is None
+        ):
+            inactivated = mark_missing_records_inactive(
+                ws["root"],
+                subsystem_code,
+                seen_scan_uids,
+                inactive_label="Không còn sử dụng",
+            )
+            if inactivated:
+                logger.info(
+                    "Marked %d missing %s records as 'Không còn sử dụng'.",
+                    inactivated,
+                    subsystem_code,
+                )
 
         counts = self._get_subsystem_counts(db_path, ws["root"], subsystem_code)
         if is_multi_scope:
@@ -2140,9 +2506,9 @@ class PartsAllCrawler:
                         INSERT INTO attachments (
                             att_uid, subsystem_code, record_uid, original_filename, local_relpath,
                             file_ext, file_size, sha256, source_url, remote_etag,
-                            remote_last_modified, canonical_uid, download_status, http_status,
-                            error_message, downloaded_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', 200, '', ?)
+                            remote_last_modified, canonical_uid, ever_downloaded,
+                            download_status, http_status, error_message, downloaded_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ok', 200, '', ?)
                         ON CONFLICT(att_uid) DO UPDATE SET
                             local_relpath = excluded.local_relpath,
                             file_ext = excluded.file_ext,
@@ -2155,6 +2521,7 @@ class PartsAllCrawler:
                                 WHEN excluded.canonical_uid != '' THEN excluded.canonical_uid
                                 ELSE attachments.canonical_uid
                             END,
+                            ever_downloaded = 1,
                             download_status = 'ok',
                             http_status = 200,
                             error_message = '',
@@ -2567,15 +2934,23 @@ class PartsAllCrawler:
         run_url_to_canon: Optional[Dict[str, Dict[str, Any]]] = None,
         head_cache: Optional[Dict[str, Dict[str, Any]]] = None,
         failed_url_cache: Optional[Dict[str, Tuple[Optional[int], str]]] = None,
+        update_file_mode: str = "new_only",
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> Tuple[int, int, int, int, Optional[str]]:
         db_path = ws["db_path"]
         storage_root = ws["root"].resolve()
         state_path = self._state_path(ws, subsystem_code)
 
+        effective_mode, effective_inc = _normalize_update_file_mode(
+            update_file_mode, incremental=incremental
+        )
+        selected_uids = _load_redownload_uid_set(redownload_uids)
+        ever_dl_urls = _seed_ever_downloaded_urls(db_path) if effective_inc else set()
+
         seeded_url_to_canon, seeded_sha_to_canon, used_relpaths = _seed_canonical_vault_indexes(
             db_path, storage_root
         )
-        if incremental:
+        if effective_inc:
             url_to_canon = dict(seeded_url_to_canon)
             sha_size_to_canon = dict(seeded_sha_to_canon)
             global_url_cache, url_meta_cache = self._seed_global_url_cache(db_path, storage_root)
@@ -2676,6 +3051,18 @@ class PartsAllCrawler:
                 is_existing_ok = bool(
                     item.get("download_status") == "ok" and item.get("exists_on_disk")
                 )
+                item_cuid = (item.get("canonical_uid") or "").strip()
+                is_uid_selected = bool(
+                    effective_mode == "selective"
+                    and selected_uids
+                    and (att_uid in selected_uids or (item_cuid and item_cuid in selected_uids))
+                )
+                is_ever_dl = bool(
+                    int(item.get("ever_downloaded") or 0) == 1
+                    or item.get("download_status") == "ok"
+                    or (url and url in ever_dl_urls)
+                    or (raw_url and raw_url in ever_dl_urls)
+                )
 
                 if not url:
                     failed_now += 1
@@ -2684,12 +3071,90 @@ class PartsAllCrawler:
                     )
                     continue
 
+                if (item.get("doc_status") or "").strip() == "Không còn sử dụng" and not is_uid_selected:
+                    skipped_unchanged += 1
+                    continue
+
                 is_im = _is_intramart_host(url)
                 if skip_vdm_attachments and is_im:
                     continue
                 dl_sess = self.session if (is_im and self.session is not None) else file_sess
 
-                if incremental and is_existing_ok:
+                if effective_mode == "selective" and is_uid_selected:
+                    if url in run_url_to_canon or (raw_url and raw_url in run_url_to_canon):
+                        sel_key = url if url in run_url_to_canon else raw_url
+                        rc_rep, err_rep = self._download_single_leaf_file(
+                            ws=ws,
+                            subsystem_code=subsystem_code,
+                            item=item,
+                            leaf_url=sel_key,
+                            leaf_filename=orig_name,
+                            att_uid=att_uid,
+                            dl_sess=dl_sess,
+                            cache_map=re_downloaded_urls,
+                            re_downloaded_urls=re_downloaded_urls,
+                            url_meta_cache=url_meta_cache,
+                            global_url_cache=global_url_cache,
+                            failed_url_cache=failed_url_cache,
+                            url_to_canon=run_url_to_canon,
+                            run_url_to_canon=run_url_to_canon,
+                            sha_size_to_canon=sha_size_to_canon,
+                            used_relpaths=used_relpaths,
+                        )
+                        if rc_rep == EXIT_OK:
+                            downloaded_now += 1
+                            cache_hits += 1
+                        else:
+                            failed_now += 1
+                            self._update_attachment_status(
+                                db_path, att_uid=att_uid, download_status="failed", error_message=err_rep or ""
+                            )
+                        continue
+                    url_to_canon.pop(url, None)
+                    global_url_cache.pop(url, None)
+                    if raw_url:
+                        url_to_canon.pop(raw_url, None)
+                        global_url_cache.pop(raw_url, None)
+                elif effective_mode in ("new_only", "selective") and effective_inc:
+                    if is_ever_dl:
+                        if is_existing_ok:
+                            skipped_unchanged += 1
+                            continue
+                        if (
+                            url in url_to_canon
+                            or (raw_url and raw_url in url_to_canon)
+                            or url in global_url_cache
+                            or (raw_url and raw_url in global_url_cache)
+                        ):
+                            cache_key_e = (
+                                url if (url in url_to_canon or url in global_url_cache) else raw_url
+                            )
+                            rc_e, err_e = self._download_single_leaf_file(
+                                ws=ws,
+                                subsystem_code=subsystem_code,
+                                item=item,
+                                leaf_url=cache_key_e,
+                                leaf_filename=orig_name,
+                                att_uid=att_uid,
+                                dl_sess=dl_sess,
+                                cache_map=global_url_cache,
+                                re_downloaded_urls=re_downloaded_urls,
+                                url_meta_cache=url_meta_cache,
+                                global_url_cache=global_url_cache,
+                                failed_url_cache=failed_url_cache,
+                                url_to_canon=url_to_canon,
+                                run_url_to_canon=run_url_to_canon,
+                                sha_size_to_canon=sha_size_to_canon,
+                                used_relpaths=used_relpaths,
+                            )
+                            if rc_e == EXIT_OK:
+                                downloaded_now += 1
+                                cache_hits += 1
+                                continue
+                        # Moved off disk with ever_downloaded=1 -> skip cleanly without failing or re-downloading
+                        skipped_unchanged += 1
+                        continue
+                elif effective_inc and effective_mode == "check_changed" and is_existing_ok:
                     if url in run_url_to_canon:
                         rc_rep, err_rep = self._download_single_leaf_file(
                             ws=ws,
@@ -2820,8 +3285,8 @@ class PartsAllCrawler:
                     if old_sha and stored_size is not None:
                         sha_size_to_canon.pop((old_sha, int(stored_size)), None)
 
-                tier1_canon = url_to_canon if incremental else run_url_to_canon
-                cache_map = global_url_cache if incremental else re_downloaded_urls
+                tier1_canon = run_url_to_canon if (not effective_inc or is_uid_selected) else url_to_canon
+                cache_map = re_downloaded_urls if (not effective_inc or is_uid_selected) else global_url_cache
                 if (
                     url in tier1_canon
                     or (raw_url and raw_url in tier1_canon)
@@ -2967,16 +3432,16 @@ class PartsAllCrawler:
                             )
                             downloaded_now += exp_ok
                             failed_now += exp_fail
-                            # Remove placeholder directory row once expanded cleanly
-                            with contextlib.closing(_connect_db(db_path)) as conn:
-                                with conn:
-                                    conn.execute("DELETE FROM attachments WHERE att_uid = ?", (att_uid,))
                             if exp_rc == EXIT_SESSION_EXPIRED:
                                 state.status = "paused_session_expired"
                                 state.last_error = exp_err or "Session expired during IIS directory expansion"
                                 state.pending_items = all_items[idx:]
                                 save_crawl_state(state, state_path)
                                 return EXIT_SESSION_EXPIRED, downloaded_now, failed_now, skipped_unchanged, state.last_error
+                            # Remove placeholder directory row once expanded cleanly
+                            with contextlib.closing(_connect_db(db_path)) as conn:
+                                with conn:
+                                    conn.execute("DELETE FROM attachments WHERE att_uid = ?", (att_uid,))
                             continue
 
                     rc_dl, err_dl = self._download_single_leaf_file(
@@ -2997,7 +3462,7 @@ class PartsAllCrawler:
                         run_url_to_canon=run_url_to_canon,
                         sha_size_to_canon=sha_size_to_canon,
                         used_relpaths=used_relpaths,
-                        reuse_relpath=(item.get("local_relpath") or "") if (is_existing_ok or not incremental) else "",
+                        reuse_relpath=(item.get("local_relpath") or "") if (is_existing_ok or not effective_inc or is_uid_selected) else "",
                     )
                     if rc_dl == EXIT_SESSION_EXPIRED:
                         state.status = "paused_session_expired"
@@ -3006,6 +3471,9 @@ class PartsAllCrawler:
                         save_crawl_state(state, state_path)
                         return EXIT_SESSION_EXPIRED, downloaded_now, failed_now, skipped_unchanged, state.last_error
                     if rc_dl == EXIT_OK:
+                        ever_dl_urls.add(url)
+                        if raw_url:
+                            ever_dl_urls.add(raw_url)
                         if raw_url and url in url_to_canon:
                             url_to_canon[raw_url] = url_to_canon[url]
                             run_url_to_canon[raw_url] = url_to_canon[url]
@@ -3049,6 +3517,8 @@ class PartsAllCrawler:
         skip_scan: Optional[bool] = None,
         skip_vdm_attachments: Optional[bool] = None,
         run_id: Optional[str] = None,
+        update_file_mode: Optional[str] = None,
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         mode_norm = (mode or "crawl").strip().lower()
         valid_modes = ("check", "scan-pages", "crawl", "update", "resume", "reconcile")
@@ -3056,7 +3526,17 @@ class PartsAllCrawler:
             raise ValueError(f"Unsupported mode {mode!r}; expected one of {valid_modes}")
 
         part_codes = self.resolve_parts(part)
-        effective_incremental = self.incremental if incremental is None else bool(incremental)
+        raw_inc = self.incremental if incremental is None else bool(incremental)
+        raw_ufm = update_file_mode if update_file_mode is not None else self.update_file_mode
+        effective_update_mode, effective_incremental = _normalize_update_file_mode(
+            raw_ufm,
+            incremental=raw_inc,
+        )
+        effective_redownload_uids = sorted(
+            _load_redownload_uid_set(
+                redownload_uids if redownload_uids is not None else self.redownload_uids
+            )
+        )
         effective_skip_popups = (
             self.skip_detail_popups if skip_detail_popups is None else bool(skip_detail_popups)
         )
@@ -3211,11 +3691,17 @@ class PartsAllCrawler:
                 state=state,
                 incremental=effective_incremental,
                 limit=effective_limit,
-                include_existing_ok=(mode_norm == "update" or not effective_incremental),
+                include_existing_ok=(
+                    mode_norm == "update"
+                    or not effective_incremental
+                    or effective_update_mode in ("selective", "force_all")
+                ),
                 skip_vdm_attachments=effective_skip_vdm,
                 run_url_to_canon=shared_run_url_to_canon,
                 head_cache=shared_head_cache,
                 failed_url_cache=shared_failed_url_cache,
+                update_file_mode=effective_update_mode,
+                redownload_uids=effective_redownload_uids,
             )
             counts = self._get_subsystem_counts(db_path, ws["root"], code)
             if dl_rc == EXIT_OK:
@@ -3245,8 +3731,8 @@ class PartsAllCrawler:
                         "failed_files": counts["failed_files"],
                         "status": state.status,
                         "notes": (
-                            f"incremental={effective_incremental}; downloaded={dl_ok}; "
-                            f"skipped_unchanged={skipped_unchanged}; failed={dl_fail}"
+                            f"incremental={effective_incremental}; update_file_mode={effective_update_mode}; "
+                            f"downloaded={dl_ok}; skipped_unchanged={skipped_unchanged}; failed={dl_fail}"
                         ),
                     },
                 )
@@ -3291,6 +3777,7 @@ class PartsAllCrawler:
             ),
             "exit_code": overall_rc,
             "incremental": effective_incremental,
+            "update_file_mode": effective_update_mode,
             "per_part": per_part_results,
             "all_parts_export": all_export,
         }
@@ -3367,6 +3854,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Disable incremental mode and re-download all attachments from scratch",
     )
     parser.add_argument(
+        "--update-file-mode",
+        choices=("new_only", "selective", "force_all"),
+        default="new_only",
+        help="Update file strategy: new_only (default), selective (--redownload-uids), or force_all",
+    )
+    parser.add_argument(
+        "--redownload-uids",
+        default="",
+        help="Comma-separated canonical_uid or att_uid values to re-download in selective mode",
+    )
+    parser.add_argument(
+        "--redownload-uids-file",
+        default="",
+        help="Path to JSON list or newline-separated file of canonical_uid / att_uid values",
+    )
+    parser.add_argument(
         "--skip-detail-popups",
         action="store_true",
         help="Skip fetching viewDetail(docId) popups on Parts 9 and 10",
@@ -3420,7 +3923,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
                 return EXIT_ERROR
 
-    incremental_flag = not bool(args.force_redownload_all)
+    effective_update_mode, incremental_flag = _normalize_update_file_mode(
+        args.update_file_mode,
+        incremental=None,
+        force_redownload_all=bool(args.force_redownload_all),
+    )
+    selected_uids = sorted(
+        _load_redownload_uid_set(
+            redownload_uids=args.redownload_uids,
+            redownload_uids_file=args.redownload_uids_file or None,
+        )
+    )
     crawler = PartsAllCrawler(
         storage_dir=Path(args.storage_dir),
         delay=args.delay,
@@ -3432,6 +3945,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skip_vdm_attachments=bool(args.skip_vdm_attachments),
         max_pages=args.max_pages,
         limit=args.limit,
+        update_file_mode=effective_update_mode,
+        redownload_uids=selected_uids,
     )
     result = crawler.run(
         part=args.part,
@@ -3442,6 +3957,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skip_detail_popups=bool(args.skip_detail_popups),
         skip_scan=bool(args.skip_scan),
         skip_vdm_attachments=bool(args.skip_vdm_attachments),
+        update_file_mode=effective_update_mode,
+        redownload_uids=selected_uids,
     )
     print(json.dumps(_serialize_cli_result(result), ensure_ascii=False, indent=2))
     return int(result.get("exit_code", EXIT_OK))

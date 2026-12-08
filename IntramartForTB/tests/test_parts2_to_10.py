@@ -885,9 +885,9 @@ class TestPartsAllExporterReaderAndLifecycle(unittest.TestCase):
             self.assertEqual(r_resume["exit_code"], p_crawler.EXIT_OK)
             self.assertEqual(r_resume["per_part"]["part2_cpline"]["run_downloaded"], 1)
 
-            # 3. Incremental update unchanged -> 0 GETs
+            # 3. Incremental HEAD update unchanged -> 0 GETs
             sess.calls.clear()
-            r_inc_same = crawler.run(part="2", mode="update", incremental=True)
+            r_inc_same = crawler.run(part="2", mode="update", incremental=True, update_file_mode="check_changed")
             self.assertEqual(r_inc_same["exit_code"], p_crawler.EXIT_OK)
             self.assertEqual([c for c in sess.calls if c[0] == "GET"], [])
             self.assertEqual(r_inc_same["per_part"]["part2_cpline"]["skipped_unchanged"], 1)
@@ -896,7 +896,7 @@ class TestPartsAllExporterReaderAndLifecycle(unittest.TestCase):
             state_ctrl["bytes"] = b"%PDF-1.4 CP_V2_UPDATED"
             state_ctrl["etag"] = '"cp-v2"'
             sess.calls.clear()
-            r_inc_chg = crawler.run(part="2", mode="update", incremental=True)
+            r_inc_chg = crawler.run(part="2", mode="update", incremental=True, update_file_mode="check_changed")
             self.assertEqual(r_inc_chg["exit_code"], p_crawler.EXIT_OK)
             self.assertEqual(len([c for c in sess.calls if c[0] == "GET"]), 1)
             self.assertEqual(r_inc_chg["per_part"]["part2_cpline"]["run_downloaded"], 1)
@@ -1289,7 +1289,7 @@ class TestParts2To10AdversarialRegressions(unittest.TestCase):
             state["shared_etag"] = '"v2"'
             sess.calls.clear()
 
-            res_upd = crawler.run(part="3,9", mode="update", incremental=True, skip_detail_popups=True)
+            res_upd = crawler.run(part="3,9", mode="update", incremental=True, update_file_mode="check_changed", skip_detail_popups=True)
             self.assertEqual(res_upd["exit_code"], p_crawler.EXIT_OK)
             get_upd = [u for m, u, _ in sess.calls if m == "GET"]
             self.assertEqual(len([u for u in get_upd if "VaultSpec.pdf" in u]), 1)
@@ -1404,6 +1404,525 @@ class TestParts2To10AdversarialRegressions(unittest.TestCase):
             self.assertNotEqual(rel3.lower(), att_c1["local_relpath"].lower())
             self.assertEqual(Path(att_c1["abs_path"]).read_bytes(), bytes_lower)
             self.assertEqual((Path(tmp) / rel3).read_bytes(), extra_bytes)
+
+    def test_smart_update_new_only_selective_active_to_cancelled_moved_pdfs_and_cli(self) -> None:
+        u_stay = "http://192.168.40.23/TLCTSX/Drawing/stay.pdf"
+        u_cancel = "http://192.168.40.23/TLCTSX/Drawing/tocancel.pdf"
+        u_gone = "http://192.168.40.23/TLCTSX/Drawing/gone.pdf"
+        u_new = "http://192.168.40.23/TLCTSX/Drawing/brandnew.pdf"
+
+        def _p3_html(rows: List[Tuple[str, str, str, str]]) -> str:
+            if not rows:
+                return "<!DOCTYPE html><html><body><span id='spanTotalPage'>1</span><table id='list_table'></table></body></html>"
+            trs = "".join(
+                f"<tr><td>{i}</td><td>{code}</td><td>{mtr}</td><td>{title}</td><td>KT</td><td>2026</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td><a href='{u}' title='{Path(u).name}'>{code}</a></td></tr>"
+                for i, (code, mtr, title, u) in enumerate(rows, start=1)
+            )
+            return f"""<!DOCTYPE html><html><body><span id="spanTotalPage">1</span>
+            <table id="list_table">
+              <tr><th>STT</th><th>Mã bản vẽ</th><th>Mã linh kiện</th><th>Tên bản vẽ</th><th>C4</th><th>C5</th><th>C6</th><th>C7</th><th>C8</th><th>C9</th><th>C10</th><th>File</th></tr>
+              {trs}
+            </table></body></html>"""
+
+        state = {
+            "phase": "v1",
+            "stay_bytes": b"%PDF-1.4 STAY_V1",
+            "cancel_bytes": b"%PDF-1.4 CANCEL_V1",
+            "gone_bytes": b"%PDF-1.4 GONE_V1",
+            "new_bytes": b"%PDF-1.4 BRANDNEW_V1",
+        }
+        xlsx_p3 = _make_xlsx_bytes([["STT", "Code"], [1, "BV-STAY"], [2, "BV-TOCANCEL"], [3, "BV-GONE"]])
+        active_v1 = _p3_html(
+            [
+                ("BV-STAY", "MTR-STAY", "Stay Drawing", u_stay),
+                ("BV-TOCANCEL", "MTR-CXL", "Move Cancel", u_cancel),
+                ("BV-GONE", "MTR-GONE", "Gone Drawing", u_gone),
+            ]
+        )
+        cancelled_v1 = _p3_html([])
+        active_v2 = _p3_html(
+            [
+                ("BV-STAY", "MTR-STAY", "Stay Drawing", u_stay),
+                ("BV-NEW", "MTR-NEW", "New Drawing", u_new),
+            ]
+        )
+        cancelled_v2 = _p3_html([("BV-TOCANCEL", "MTR-CXL", "Move Cancel", u_cancel)])
+
+        def _handler(method: str, url: str, kwargs: Dict[str, Any]) -> _FakeResponse:
+            if method == "POST" and "action=5305" in url:
+                return _FakeResponse(200, content=xlsx_p3)
+            if method == "POST" and "action=5302" in url:
+                txt = active_v1 if state["phase"] == "v1" else active_v2
+                return _FakeResponse(200, text=txt, headers={"Content-Type": "text/html"})
+            if method == "POST" and "action=5304" in url:
+                txt = cancelled_v1 if state["phase"] == "v1" else cancelled_v2
+                return _FakeResponse(200, text=txt, headers={"Content-Type": "text/html"})
+            if method == "GET":
+                for suf, key, etag in (
+                    ("stay.pdf", "stay_bytes", '"st1"'),
+                    ("tocancel.pdf", "cancel_bytes", '"cx1"'),
+                    ("gone.pdf", "gone_bytes", '"gn1"'),
+                    ("brandnew.pdf", "new_bytes", '"nw1"'),
+                ):
+                    if url.endswith("/" + suf):
+                        return _FakeResponse(
+                            200,
+                            content=state[key],
+                            headers={"Content-Type": "application/pdf", "ETag": etag},
+                        )
+            return _FakeResponse(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = _FakeSession(_handler)
+            crawler = p_crawler.PartsAllCrawler(
+                storage_dir=tmp,
+                delay=0.0,
+                session=sess,  # type: ignore[arg-type]
+                file_session=sess,  # type: ignore[arg-type]
+                min_free_gb=0.0,
+                allow_zero_delay_for_test=True,
+            )
+
+            # 1. Initial crawl downloads all 3 Part 3 files
+            r1 = crawler.run(part="3", mode="crawl", skip_detail_popups=True)
+            self.assertEqual(r1["exit_code"], p_crawler.EXIT_OK)
+
+            db_path = Path(tmp) / "catalog_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                stay_att = conn.execute(
+                    "SELECT canonical_uid, local_relpath, ever_downloaded FROM attachments WHERE original_filename = 'stay.pdf'"
+                ).fetchone()
+                cxl_att = conn.execute(
+                    "SELECT canonical_uid, local_relpath, ever_downloaded FROM attachments WHERE original_filename = 'tocancel.pdf'"
+                ).fetchone()
+                gone_rec = conn.execute(
+                    "SELECT record_uid FROM catalog_records WHERE item_code = 'MTR-GONE'"
+                ).fetchone()
+            assert stay_att and cxl_att and gone_rec
+            stay_cuid = stay_att["canonical_uid"]
+
+            # Move stay.pdf and tocancel.pdf away from shared_files/
+            (Path(tmp) / stay_att["local_relpath"]).unlink()
+            (Path(tmp) / cxl_att["local_relpath"]).unlink()
+
+            # 2. Server moves BV-TOCANCEL -> cancelled, removes BV-GONE, adds BV-NEW
+            state["phase"] = "v2"
+            state["stay_bytes"] = b"%PDF-1.4 STAY_V2_RESELECTED"
+            sess.calls.clear()
+
+            r2 = crawler.run(part="3", mode="update", skip_detail_popups=True)
+            self.assertEqual(r2["exit_code"], p_crawler.EXIT_OK)
+            self.assertEqual(r2["update_file_mode"], "new_only")
+            self.assertEqual([u for m, u, _ in sess.calls if m == "HEAD"], [])
+            self.assertEqual([u for m, u, _ in sess.calls if m == "GET"], [u_new])
+            self.assertEqual(r2["per_part"]["part3_banve"]["run_downloaded"], 1)
+
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                g_row = conn.execute(
+                    "SELECT is_active, doc_status FROM catalog_records WHERE record_uid = ?",
+                    (gone_rec["record_uid"],),
+                ).fetchone()
+                self.assertEqual(int(g_row["is_active"]), 0)
+                self.assertEqual(g_row["doc_status"], "Không còn sử dụng")
+
+                cxl_rows = conn.execute(
+                    "SELECT is_active, doc_status FROM catalog_records WHERE item_code = 'MTR-CXL'"
+                ).fetchall()
+                self.assertTrue(any(int(r["is_active"]) == 0 and r["doc_status"] == "Đã hủy" for r in cxl_rows))
+
+                stay_rows = conn.execute(
+                    "SELECT download_status, ever_downloaded FROM attachments WHERE original_filename = 'stay.pdf'"
+                ).fetchall()
+                for sr in stay_rows:
+                    self.assertNotEqual(sr["download_status"], "failed")
+                    self.assertEqual(int(sr["ever_downloaded"]), 1)
+
+            # 3. Selective CLI re-downloads ONLY stay_cuid
+            sess.calls.clear()
+            with patch.dict(os.environ, {"INTRAMART_JSESSIONID": "DUMMY"}, clear=False):
+                with patch.object(p_crawler, "build_intramart_session", return_value=sess):
+                    buf_sel = io.StringIO()
+                    with contextlib.redirect_stdout(buf_sel):
+                        rc_sel = p_crawler.main(
+                            [
+                                "--part",
+                                "3",
+                                "--mode",
+                                "update",
+                                "--storage-dir",
+                                tmp,
+                                "--update-file-mode",
+                                "selective",
+                                "--redownload-uids",
+                                stay_cuid,
+                                "--skip-detail-popups",
+                                "--min-free-gb",
+                                "0",
+                            ]
+                        )
+            self.assertEqual(rc_sel, p_crawler.EXIT_OK)
+            sel_out = json.loads(buf_sel.getvalue())
+            self.assertEqual(sel_out["update_file_mode"], "selective")
+            self.assertEqual([u for m, u, _ in sess.calls if m == "GET"], [u_stay])
+
+            # 4. --force-redownload-all forces force_all + incremental=False
+            sess.calls.clear()
+            with patch.dict(os.environ, {"INTRAMART_JSESSIONID": "DUMMY"}, clear=False):
+                with patch.object(p_crawler, "build_intramart_session", return_value=sess):
+                    buf_all = io.StringIO()
+                    with contextlib.redirect_stdout(buf_all):
+                        rc_all = p_crawler.main(
+                            [
+                                "--part",
+                                "3",
+                                "--mode",
+                                "update",
+                                "--storage-dir",
+                                tmp,
+                                "--force-redownload-all",
+                                "--skip-detail-popups",
+                                "--min-free-gb",
+                                "0",
+                            ]
+                        )
+            self.assertEqual(rc_all, p_crawler.EXIT_OK)
+            all_out = json.loads(buf_all.getvalue())
+            self.assertEqual(all_out["update_file_mode"], "force_all")
+            self.assertFalse(all_out["incremental"])
+            self.assertEqual({u for m, u, _ in sess.calls if m == "GET"}, {u_stay, u_cancel, u_new})
+
+    def test_iis_directory_session_expiry_preserves_placeholder_for_resume(self) -> None:
+        dir_url = "http://192.168.40.23/TLCTSX/PPAP/dir_pkg/"
+        xlsx_p10 = _make_xlsx_bytes([["STT", "Code"], [1, "PPAP-DIR"]])
+        html_p10 = f"""<!DOCTYPE html><html><body><span id="spanTotalPage">1</span>
+        <table id="list_table">
+          <tr><th>STT</th><th>Mã PPAP</th><th>Mã linh kiện</th><th>Tên tài liệu</th><th>C4</th><th>C5</th><th>C6</th><th>C7</th><th>C8</th><th>C9</th><th>C10</th><th>File</th></tr>
+          <tr><td>1</td><td>PPAP-DIR</td><td>MTR-PPAP</td><td>PPAP Dir Pack</td><td>QA</td><td>2026</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td>
+          <td><a href="{dir_url}" title="dir_pkg">PPAP-DIR</a></td></tr>
+        </table></body></html>"""
+        iis_dir_html = """<html><head><title>192.168.40.23 - /TLCTSX/PPAP/dir_pkg/</title></head>
+        <body><H1>192.168.40.23 - /TLCTSX/PPAP/dir_pkg/</H1><hr><pre>
+        12/01/2026 09:00 AM          512 <A HREF="leaf1.pdf">leaf1.pdf</A>
+        </pre><hr></body></html>"""
+
+        state = {"expire_leaf": True}
+
+        def _handler(method: str, url: str, kwargs: Dict[str, Any]) -> _FakeResponse:
+            if method == "POST" and "action=5404" in url:
+                return _FakeResponse(200, content=xlsx_p10)
+            if method == "POST" and "action=5401" in url:
+                return _FakeResponse(200, text=html_p10, headers={"Content-Type": "text/html"})
+            if method == "GET" and url.rstrip("/") == dir_url.rstrip("/"):
+                return _FakeResponse(200, text=iis_dir_html, headers={"Content-Type": "text/html"})
+            if method == "GET" and url.endswith("/leaf1.pdf"):
+                if state["expire_leaf"]:
+                    return _FakeResponse(401, text="Session expired")
+                return _FakeResponse(
+                    200,
+                    content=b"%PDF-1.4 PPAP_LEAF1",
+                    headers={"Content-Type": "application/pdf", "ETag": '"leaf1"'},
+                )
+            return _FakeResponse(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = _FakeSession(_handler)
+            crawler = p_crawler.PartsAllCrawler(
+                storage_dir=tmp,
+                delay=0.0,
+                session=sess,  # type: ignore[arg-type]
+                file_session=sess,  # type: ignore[arg-type]
+                min_free_gb=0.0,
+                allow_zero_delay_for_test=True,
+            )
+
+            # 1. Aborted directory expansion (401 -> EXIT_SESSION_EXPIRED) MUST preserve directory placeholder
+            r1 = crawler.run(part="10", mode="crawl", skip_detail_popups=True)
+            self.assertEqual(r1["exit_code"], p_crawler.EXIT_SESSION_EXPIRED)
+
+            db_path = Path(tmp) / "catalog_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                rows1 = conn.execute(
+                    "SELECT source_url, download_status FROM attachments WHERE subsystem_code = 'part10_ppap'"
+                ).fetchall()
+            self.assertEqual(len(rows1), 1)
+            self.assertEqual(rows1[0]["source_url"].rstrip("/"), dir_url.rstrip("/"))
+            self.assertEqual(rows1[0]["download_status"], "pending")
+
+            # 2. Restore auth & resume -> cleanly expands leaf1.pdf and removes directory placeholder
+            state["expire_leaf"] = False
+            r2 = crawler.run(part="10", mode="resume", skip_detail_popups=True)
+            self.assertEqual(r2["exit_code"], p_crawler.EXIT_OK)
+
+            reader = lookup_app.OfflineCatalogReader(tmp)
+            recs = reader.search_records(subsystem_code="part10_ppap")
+            self.assertEqual(len(recs), 1)
+            atts = reader.get_record_attachments(recs[0]["record_uid"])
+            self.assertEqual([a["original_filename"] for a in atts], ["leaf1.pdf"])
+            self.assertEqual(Path(atts[0]["abs_path"]).read_bytes(), b"%PDF-1.4 PPAP_LEAF1")
+
+    def test_parsers_filter_null_rev_invisible_and_offline_vault_repair_end_to_end(self) -> None:
+        import vault_repair_and_audit as repair_mod
+
+        # 1. Part 3 parser filters `null*` & blank `-` `REV .pdf` while keeping real PDF & real REV 01
+        html_p3 = """<!DOCTYPE html><html><body><table id="list_table">
+          <tr><th>STT</th><th>Code bản vẽ</th><th>Tên LK</th><th>Code bản vẽ chung</th><th>Đang cập nhật REV</th></tr>
+          <tr>
+            <td>1</td>
+            <td><a href="https://192.168.40.23/TLCTSX/BanVe/00-006.pdf">00-006</a></td>
+            <td>Washer</td>
+            <td>76634A, 76692A</td>
+            <td><a href="https://192.168.40.23/TLCTSX/CHO%20CONG%20NHAN/00-006 REV .pdf">-</a></td>
+          </tr>
+          <tr>
+            <td>2</td>
+            <td><span>98-F77+</span></td>
+            <td>Cancelled Part</td>
+            <td>-</td>
+            <td><a href="null98-F77+ REV .pdf">-</a></td>
+          </tr>
+        </table></body></html>"""
+        parsed_p3 = p_crawler.parse_subsystem_search_page("part3_banve", html_p3, scope="active")
+        self.assertEqual(len(parsed_p3["records"]), 2)
+        self.assertEqual(len(parsed_p3["records"][0]["attachments"]), 1)
+        self.assertIn("00-006.pdf", parsed_p3["records"][0]["attachments"][0]["source_url"])
+        self.assertEqual(parsed_p3["records"][1]["attachments"], [])
+
+        # 2. Part 5 invisible `<a>   </a>` filtered, Part 6 HTML-commented status restored, Part 7 empty notice skipped
+        html_p5 = """<!DOCTYPE html><html><body><table id="list_table">
+          <tr><th>STT</th><th>Xem bản Việt</th><th>REV mới</th><th>Tình trạng</th></tr>
+          <tr>
+            <td>1</td>
+            <td><a href="http://192.168.40.23/TLCTSX/DKSX/P-001-00.pdf">P-001-00</a></td>
+            <td><a href="http://192.168.40.23/TLCTSX/CTNL/P-001-00.pdf">   </a></td>
+            <td>Không sử dụng</td>
+          </tr>
+        </table></body></html>"""
+        parsed_p5 = p_crawler.parse_subsystem_search_page("part5_dieukien", html_p5)
+        self.assertEqual(len(parsed_p5["records"][0]["attachments"]), 1)
+
+        html_p6 = """<!DOCTYPE html><html><body><table id="list_table">
+          <tr><th>STT</th><th>Mã số tiêu chuẩn</th><th>Ngôn ngữ</th><th>REV</th><th>Tên tiêu chuẩn</th></tr>
+          <tr class="list_data_line">
+            <td>9</td>
+            <td><a href="http://192.168.40.23/TLCTSX/14.BAN%20TIEU%20CHUAN%20PBCD/F-MAB-00-007.pdf" title="Xem PDF">F-MAB-00-007</a></td>
+            <td>-</td><td>K</td><td>Tiêu chuẩn bao tay</td>
+            <!-- <td> Tình trạng <span style="color:red">Đã hủy</span> </td> -->
+          </tr>
+        </table></body></html>"""
+        parsed_p6 = p_crawler.parse_subsystem_search_page("part6_fvdm_fmab", html_p6)
+        self.assertEqual(parsed_p6["records"][0]["status"], "Đã hủy")
+
+        html_p7 = """<!DOCTYPE html><html><body><table id="list_table">
+          <tr><th>STT</th><th>Xem bản Việt</th><th>Tên bản CDTT</th></tr>
+          <tr><td colspan="3">Không tìm thấy dữ liệu</td></tr>
+          <tr><td>1</td><td><a href="http://192.168.40.23/TLCTSX/CDTT/0000A001.pdf">0000A001</a></td><td>Phụ lục</td></tr>
+        </table></body></html>"""
+        parsed_p7 = p_crawler.parse_subsystem_search_page("part7_chidaothaotac", html_p7, scope="active")
+        self.assertEqual(len(parsed_p7["records"]), 1)
+        self.assertEqual(parsed_p7["records"][0]["status"], "Đang hiệu lực")
+
+        # 3. Part 9 exact 10-column mapping + mirror dedup, and Part 10 `<td><b>` mapping
+        html_p9 = """<!DOCTYPE html><html><body>
+        <select name="cboStatus"><option selected value="1">Đang sử dụng</option></select>
+        <table id="tblList">
+          <tr><th>STT</th><th>Mã số Motor</th><th>CP Code</th><th>FMEA Code</th><th>History</th><th>Tên khách hàng</th><th>Flow Chart</th><th>D-FMEA</th><th>KHSX</th><th>Chi tiết</th></tr>
+          <tr name="list_item"><td><table><tr>
+            <td>1</td><td><a onclick="viewDetail('578')">RS360SH-71030B</a></td>
+            <td>CP-RS360SH-01</td><td>PF-RS360SH-01</td>
+            <td><a href="https://192.168.40.23/TLCTSX/24.CONTROL%20PLAN/History 71030B.xlsx">History 71030B</a></td>
+            <td>TOKAI RIKI</td><td>FL-71030</td><td>FM-RS360SH-02</td><td>Có</td><td>Xem thêm</td>
+          </tr></table></td></tr>
+          <tr class="item-row" name="item"><td><table class="tblItem">
+            <tr><td>02-229XA</td><td><a href="http://192.168.40.23/vdm-wts07/A%20TAI%20LIEU%20CHI%20THI%20SAN%20XUAT/24.CONTROL%20PLAN/History 71030B.xlsx">[Xem]</a></td></tr>
+          </table></td></tr>
+        </table></body></html>"""
+        parsed_p9 = p_crawler.parse_subsystem_search_page("part9_cpfmea", html_p9)
+        self.assertEqual(len(parsed_p9["records"]), 1)
+        r9 = parsed_p9["records"][0]
+        self.assertEqual(r9["item_code"], "RS360SH-71030B")
+        self.assertEqual(r9["manage_no"], "CP-RS360SH-01")
+        self.assertEqual(r9["doc_no"], "PF-RS360SH-01")
+        self.assertEqual(r9["department"], "")
+        self.assertEqual(r9["status"], "Đang sử dụng")
+        self.assertEqual(r9["khsx_status"], "Có")
+        self.assertEqual(len(r9["attachments"]), 1)
+
+        html_p10_real = """<!DOCTYPE html><html><body><table id="list_table">
+          <tr>
+            <td><b>STT</b></td><td><b>Chi tiết</b></td><td><b>Mã số S/S</b></td><td><b>Chủng loại</b></td>
+            <td><b>Mã số yêu cầu soạn thảo từ VNM hoặc DGM</b></td><td><b>Mã số yêu cầu soạn thảo ban đầu</b></td>
+            <td><b>Tên khách hàng</b></td><td><b>Nội dung yêu cầu</b></td><td><b>Phiên bản yêu cầu</b></td>
+            <td><b>Kỳ hạn soạn thảo</b></td><td><b>Ngày gửi file hoàn tất</b></td>
+          </tr>
+          <tr>
+            <td>173</td><td><a href="javascript:void(0);" onclick="viewDetail('173')"><img src="icon.png" title="Xem"/></a></td>
+            <td><a href="https://192.168.40.23/TLCTSX/1.%20THEO%20YEU%20CAU%20PPAP/RS385PV-46957A" title="Xem thư mục">RS385PV-46957A</a></td>
+            <td>RS385PV</td><td>PPAP-19-011</td><td>-</td><td>SEIKO EPSON</td><td>QC</td><td>Thông thường</td><td>-</td><td>2019-01-24</td>
+          </tr>
+        </table></body></html>"""
+        parsed_p10 = p_crawler.parse_subsystem_search_page("part10_ppap", html_p10_real)
+        r10 = parsed_p10["records"][0]
+        self.assertEqual(r10["item_code"], "RS385PV-46957A")
+        self.assertEqual(r10["doc_no"], "PPAP-19-011")
+        self.assertNotEqual(r10["title"], "Xem thư mục")
+        self.assertEqual(r10["extra"]["product_type"], "RS385PV")
+        self.assertEqual(r10["extra"]["customer"], "SEIKO EPSON")
+
+        # 4. End-to-end offline vault repair on synthetic un-repaired SQLite DB
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / "vault"
+            p1_exporter.upsert_records(
+                vault,
+                [
+                    {
+                        "record_uid": "p3_act_1",
+                        "doc_no": "00-006",
+                        "title": "Washer",
+                        "spec_summary": "DwgNo: 017932",
+                        "status": "Đang hiệu lực",
+                        "extra": {"columns": {"Code bản vẽ chung": "76634A,76692A"}},
+                        "attachments": [
+                            {
+                                "original_filename": "00-006.pdf",
+                                "source_url": "https://192.168.40.23/TLCTSX/BanVe/00-006.pdf",
+                                "content_bytes": b"%PDF-1.4 REAL_00_006",
+                            },
+                            {
+                                "original_filename": "00-006 REV .pdf",
+                                "source_url": "https://192.168.40.23/TLCTSX/CHO%20CONG%20NHAN/00-006%20REV%20.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                            },
+                        ],
+                    },
+                    {
+                        "record_uid": "p3_cxl_1",
+                        "doc_no": "00-006",
+                        "title": "Washer Old",
+                        "status": "Đã hủy",
+                        "attachments": [
+                            {
+                                "original_filename": "null00-006 REV .pdf",
+                                "source_url": "http://vdm-intramart/imart/null00-006%20REV%20.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                            }
+                        ],
+                    },
+                ],
+                subsystem_code="part3_banve",
+            )
+            p1_exporter.upsert_records(
+                vault,
+                [
+                    {
+                        "record_uid": "p7_fake_1",
+                        "doc_no": "",
+                        "title": "part7_chidaothaotac_active",
+                        "status": "Đang hiệu lực",
+                    },
+                    {
+                        "record_uid": "p7_real_1",
+                        "doc_no": "0000A001",
+                        "title": "Phụ lục CDTT",
+                        "status": "-",
+                        "extra": {"scope": "active"},
+                    },
+                ],
+                subsystem_code="part7_chidaothaotac",
+            )
+            p1_exporter.upsert_records(
+                vault,
+                [
+                    {
+                        "record_uid": "p9_legacy_1",
+                        "item_code": "FC120SE-76813A",
+                        "doc_no": "11-BREAA",
+                        "title": "FC120SE-76813A - CP0803 Rev.01 - Có",
+                        "spec_summary": "Loại SP: CP0803 Rev.01 | Bộ: MAGNA AUTECA | Pallet: PF0803 Rev.01 | Carton: History 76813A | Khách hàng: Có",
+                        "department": "FC120SE-76813 FL",
+                        "status": "FM-FC120SE-01",
+                    }
+                ],
+                subsystem_code="part9_cpfmea",
+            )
+            p1_exporter.upsert_records(
+                vault,
+                [
+                    {
+                        "record_uid": "p10_legacy_1",
+                        "title": "Xem thư mục",
+                        "spec_summary": "col_2: RS385PV-47102A | col_3: RS385PV | col_4: PPAP-19-010 | col_5: - | col_6: SEIKO EPSON | col_7: QC | col_8: Thông thường | col_9: - | col_10: 2019-01-24",
+                    }
+                ],
+                subsystem_code="part10_ppap",
+            )
+            p1_exporter.migrate_to_canonical_vault(vault)
+
+            # Force legacy pre-fix state in SQLite (`is_active=1` on Không sử dụng, noise equipment row)
+            db_path = vault / "catalog_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO catalog_records (
+                            record_uid, subsystem_code, doc_no, title, status, is_active, doc_status, updated_at
+                        ) VALUES ('p5_ksd_1', 'part5_dieukien', 'P-001-00-358', 'ĐKSX cũ', 'Không sử dụng', 1, 'Không sử dụng', '2026-12-07T00:00:00Z')
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO equipment_items (
+                            equip_uid, subsystem_code, equip_id, process_code, process_code_norm,
+                            process_name, device_name, device_code, device_code_norm, note, quantity,
+                            search_text_folded, updated_at
+                        ) VALUES ('eq_hdr', 'part1_bo234', 'STT', 'Mã công đoạn', 'M-CNG-ON', 'Tên', 'TB', 'Mã thiết bị', 'M', '', '', '', '2026-12-07T00:00:00Z')
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO equipment_items (
+                            equip_uid, subsystem_code, equip_id, process_code, process_code_norm,
+                            process_name, device_name, device_code, device_code_norm, note, quantity,
+                            search_text_folded, updated_at
+                        ) VALUES ('eq_real', 'part1_bo234', '1', 'RS385', 'RS385', 'Quấn', 'Máy', 'DV1', 'DV1', 'OK', '2, resultNum=14231', 'rs385', '2026-12-07T00:00:00Z')
+                        """
+                    )
+
+            diag_before = repair_mod.needs_offline_vault_repair(vault)
+            self.assertTrue(diag_before["needs_repair"])
+            self.assertEqual(diag_before["null_attachments"], 1)
+            self.assertEqual(diag_before["empty_rev_attachments"], 2)
+
+            rep = repair_mod.repair_offline_vault(storage_dir=vault, export_reports=False)
+            self.assertTrue(rep["verification"]["all_checks_passed"])
+            self.assertEqual(rep["after"]["null_attachments"], 0)
+            self.assertEqual(rep["after"]["empty_rev_attachments"], 0)
+            self.assertEqual(rep["after"]["canonical_files"], rep["before"]["canonical_files"])
+            self.assertEqual(rep["after"]["part7_fake_rows"], 0)
+            self.assertEqual(rep["after"]["part5_wrong_active_rows"], 0)
+            self.assertEqual(rep["after"]["equipment_items"], 1)
+            self.assertEqual(rep["after"]["equipment_noise_rows"], 0)
+
+            diag_after = repair_mod.needs_offline_vault_repair(vault)
+            self.assertFalse(diag_after["needs_repair"])
+
+            reader2 = lookup_app.OfflineCatalogReader(vault)
+            p9_fixed = reader2.get_record_detail("p9_legacy_1")
+            assert p9_fixed is not None
+            self.assertEqual(p9_fixed["manage_no"], "CP0803 Rev.01")
+            self.assertEqual(p9_fixed["doc_no"], "PF0803 Rev.01")
+            self.assertEqual(p9_fixed["department"], "")
+            self.assertEqual(p9_fixed["status"], "Đang sử dụng")
+
+            p10_fixed = reader2.get_record_detail("p10_legacy_1")
+            assert p10_fixed is not None
+            self.assertEqual(p10_fixed["item_code"], "RS385PV-47102A")
+            self.assertEqual(p10_fixed["doc_no"], "PPAP-19-010")
+            self.assertIn("SEIKO EPSON", p10_fixed["title"])
 
 
 if __name__ == "__main__":

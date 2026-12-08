@@ -567,12 +567,81 @@ CREATE INDEX IF NOT EXISTS idx_equip_id ON equipment_items(equip_id);
 _INACTIVE_STATUS_MARKERS: Tuple[str, ...] = (
     "da huy",
     "khong con su dung",
+    "khong su dung",
     "cancelled",
     "canceled",
     "inactive",
     "het hieu luc",
     "ngung su dung",
 )
+
+_NOISE_CROSS_LINK_NORMS: frozenset[str] = frozenset(
+    {
+        "DWGNO",
+        "SS-VDM",
+        "CP-LINE-C",
+        "VDM-WTS07/A",
+        "VDM-WTS07",
+        "TLCTSX",
+        "FMEA-MASTER",
+        "FMEA-AIAG",
+        "XEM-PDF",
+        "XEM-THU-MUC",
+    }
+)
+_NOISE_COL_LINK_RE = re.compile(r"^COL-\d+$", re.IGNORECASE)
+
+
+def filter_clean_cross_link_tokens(
+    tokens: Sequence[Tuple[str, str, str, str]],
+    extra_obj: Any = None,
+    extra_json: str = "",
+) -> List[Tuple[str, str, str, str]]:
+    """Remove non-code label noise (`DWGNO`, `COL-2..10`, `SS-VDM`, `CP-LINE-C`, single chars) and extract `Code bản vẽ chung`."""
+    cleaned: List[Tuple[str, str, str, str]] = []
+    seen_pairs: set[Tuple[str, str]] = set()
+    for ltype, lnorm, lraw, lhint in tokens:
+        norm_u = (lnorm or "").strip().upper()
+        if not norm_u or len(norm_u) < 2:
+            continue
+        if norm_u in _NOISE_CROSS_LINK_NORMS or _NOISE_COL_LINK_RE.match(norm_u):
+            continue
+        pair = (ltype, norm_u)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        cleaned.append((ltype, norm_u, lraw, lhint))
+
+    # Extract comma/semicolon-separated motor passcodes from Part 3 `Code bản vẽ chung`
+    extra_dict: Dict[str, Any] = {}
+    if isinstance(extra_obj, dict):
+        extra_dict = extra_obj
+    elif extra_json:
+        try:
+            parsed = json.loads(extra_json)
+            if isinstance(parsed, dict):
+                extra_dict = parsed
+        except ValueError:
+            pass
+    cols = extra_dict.get("columns")
+    if isinstance(cols, dict):
+        for col_k, col_v in cols.items():
+            if "code ban ve chung" in fold_vietnamese_text(str(col_k)) and col_v:
+                for piece in re.split(r"[,;/\s]+", str(col_v)):
+                    cand = piece.strip()
+                    if not cand or cand == "-":
+                        continue
+                    norm_c = normalize_link_key(cand)
+                    if (
+                        len(norm_c) >= 5
+                        and any(ch.isdigit() for ch in norm_c)
+                        and norm_c not in _NOISE_CROSS_LINK_NORMS
+                    ):
+                        pair = ("shared_drawing_code", norm_c)
+                        if pair not in seen_pairs:
+                            seen_pairs.add(pair)
+                            cleaned.append(("shared_drawing_code", norm_c, cand, "part1_bo234"))
+    return cleaned
 
 
 def _derive_record_lifecycle_fields(
@@ -1496,7 +1565,11 @@ def upsert_records(
                     "extra": rec.get("extra"),
                     "extra_json": extra_json,
                 }
-                tokens = extract_cross_link_tokens(token_input)
+                tokens = filter_clean_cross_link_tokens(
+                    extract_cross_link_tokens(token_input),
+                    extra_obj=rec.get("extra"),
+                    extra_json=extra_json,
+                )
                 search_text_folded = _build_search_text_folded(rec, extra_json, tokens)
 
                 safe_rec_key = safe_record_folder_name(
@@ -1971,6 +2044,7 @@ def upsert_bom_items(
         return res
 
     prepared_rows: List[Tuple[str, ...]] = []
+    seen_tuple_counts: Dict[Tuple[str, ...], int] = {}
     for item in items:
         if not isinstance(item, dict):
             raise TypeError(f"Expected dict BOM item, got {type(item).__name__}")
@@ -2009,9 +2083,22 @@ def upsert_bom_items(
         if explicit_uid:
             bom_uid = explicit_uid
         else:
-            uid_payload = "\x1f".join(
-                (sub.code, model, mtr_code, part_no, comp_code, customer_code, pm_level)
-            ).encode("utf-8")
+            full_tuple = (
+                sub.code,
+                model,
+                mtr_code,
+                part_no,
+                mtr_desc,
+                comp_code,
+                comp_name,
+                customer_code,
+                customer_name,
+                pm_level,
+            )
+            occ = seen_tuple_counts.get(full_tuple, 0) + 1
+            seen_tuple_counts[full_tuple] = occ
+            uid_parts = full_tuple if occ == 1 else (*full_tuple, f"dup#{occ}")
+            uid_payload = "\x1f".join(uid_parts).encode("utf-8")
             bom_uid = hashlib.sha1(uid_payload).hexdigest()
 
         model_norm = _norm_cached(model)
@@ -2802,7 +2889,7 @@ def export_part1_outputs(storage_dir: Union[str, Path]) -> ExportResult:
                     "",
                     "",
                     "",
-                    1 if not a["file_exists"] else 0,
+                    1 if (a["download_status"] == "ok" and not a["file_exists"]) else 0,
                     a["record_uid"],
                     a["att_uid"],
                     a["original_filename"],

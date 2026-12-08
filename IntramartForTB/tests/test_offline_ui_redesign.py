@@ -890,6 +890,195 @@ class TestOfflineReaderRedesignFilters(unittest.TestCase):
             recon = reader.get_reconciliation_summary()
             self.assertEqual(recon["canonical_vault"], vstats)
 
+    def test_moved_pdf_resilience_alt_dir_lifecycle_filters_and_ledger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            alt_dir = root / "alt_pdf_backup"
+            alt_dir.mkdir(parents=True, exist_ok=True)
+
+            p1_exporter.upsert_records(
+                data_dir,
+                [
+                    {
+                        "record_uid": "p1_active_1",
+                        "item_code": "MTR-MOV-01",
+                        "manage_no": "RTR-MOV-01",
+                        "doc_no": "DOC-MOV-01",
+                        "title": "Motor Active 01",
+                        "department": "Line 1",
+                        "status": "Có",
+                        "khsx_status": "Có",
+                        "doc_status": "Đang sử dụng",
+                        "is_active": 1,
+                        "extra": {
+                            "product_type": "DC-MOV",
+                            "categories": [
+                                {
+                                    "category": "2. Quy cách sản phẩm",
+                                    "items": [
+                                        {
+                                            "doc_label": "QC-MOV",
+                                            "title": "moved_qc.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/moved_qc.pdf",
+                                            "original_filename": "moved_qc.pdf",
+                                        },
+                                        {
+                                            "doc_label": "QC-KEEP",
+                                            "title": "kept_qc.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/kept_qc.pdf",
+                                            "original_filename": "kept_qc.pdf",
+                                        },
+                                    ],
+                                }
+                            ],
+                        },
+                        "attachments": [
+                            {
+                                "att_uid": "att_moved_1",
+                                "original_filename": "moved_qc.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/moved_qc.pdf",
+                                "content_bytes": b"%PDF-1.4 MOVED_PAYLOAD",
+                            },
+                            {
+                                "att_uid": "att_kept_1",
+                                "original_filename": "kept_qc.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/kept_qc.pdf",
+                                "content_bytes": b"%PDF-1.4 KEPT_PAYLOAD",
+                            },
+                        ],
+                    },
+                    {
+                        "record_uid": "p1_inactive_2",
+                        "item_code": "MTR-MOV-02",
+                        "doc_no": "DOC-MOV-02",
+                        "title": "Motor Inactive 02",
+                        "department": "Line 2",
+                        "status": "Không",
+                        "khsx_status": "Không",
+                        "doc_status": "Không còn sử dụng",
+                        "is_active": 0,
+                    },
+                ],
+                subsystem_code="part1_bo234",
+            )
+            p1_exporter.upsert_records(
+                data_dir,
+                [
+                    {
+                        "record_uid": "p3_cancelled_1",
+                        "item_code": "10-MOV-A",
+                        "doc_no": "10-MOV-A",
+                        "title": "Bản vẽ đã hủy",
+                        "department": "TK",
+                        "status": "Đã hủy",
+                        "doc_status": "Đã hủy",
+                        "is_active": 0,
+                        "extra": {"product_type": "DC-MOV"},
+                    }
+                ],
+                subsystem_code="part3_banve",
+            )
+            p1_exporter.upsert_bom_items(
+                data_dir,
+                [{"model": "MOD-MOV", "mtr_code": "MTR-MOV-01", "comp_code": "10-MOV-A11", "comp_name": "Stator"}],
+                subsystem_code="part1_bo234",
+            )
+            p1_exporter.upsert_equipment_items(
+                data_dir,
+                [{"process_code": "DC-MOV", "process_name": "Lắp ráp", "device_name": "Máy MOV", "device_code": "EQ-M"}],
+                subsystem_code="part1_bo234",
+            )
+
+            # Deduplicate into shared_files/ canonical vault, then move the first PDF out into alt_dir/
+            p1_exporter.migrate_to_canonical_vault(data_dir)
+            reader = lookup_app.OfflineCatalogReader(data_dir)
+            atts_before = {a["att_uid"]: a for a in reader.get_record_attachments("p1_active_1")}
+            moved_rel = atts_before["att_moved_1"]["local_relpath"]
+            moved_cuid = atts_before["att_moved_1"]["canonical_uid"]
+            self.assertTrue(moved_rel.startswith("shared_files/"))
+            self.assertTrue(bool(moved_cuid))
+            kept_rel = atts_before["att_kept_1"]["local_relpath"]
+            moved_abs_orig = Path(atts_before["att_moved_1"]["abs_path"])
+            self.assertTrue(moved_abs_orig.is_file())
+            alt_target = alt_dir / "moved_qc.pdf"
+            alt_target.write_bytes(moved_abs_orig.read_bytes())
+            moved_abs_orig.unlink()
+
+            # 1. Without alt_files_dir: metadata, BOM, smart_links all succeed intact, ever_downloaded=True, file_exists=False
+            atts_after = {a["att_uid"]: a for a in reader.get_record_attachments("p1_active_1")}
+            self.assertTrue(atts_after["att_moved_1"]["ever_downloaded"])
+            self.assertFalse(atts_after["att_moved_1"]["file_exists"])
+            self.assertTrue(atts_after["att_kept_1"]["ever_downloaded"])
+            self.assertTrue(atts_after["att_kept_1"]["file_exists"])
+
+            struct = reader.get_part1_structured_detail("p1_active_1")
+            self.assertIsNotNone(struct)
+            slot2 = {it["title"]: it for it in struct["categories_14"][1]["items"]}
+            self.assertTrue(slot2["moved_qc.pdf"]["ever_downloaded"])
+            self.assertFalse(slot2["moved_qc.pdf"]["file_exists"])
+            self.assertTrue(slot2["kept_qc.pdf"]["file_exists"])
+            self.assertEqual(len(struct["cross_links"]["bom_matches"]), 1)
+            self.assertEqual(len(struct["cross_links"]["equipment_matches"]), 1)
+            self.assertTrue(len(struct["smart_links"]["all_links"]) >= 1)
+
+            # 2. Ledger reports on_disk_now=False for moved PDF and True for kept PDF
+            ledger = reader.get_downloaded_files_ledger()
+            by_rel = {r["relative_path"]: r for r in ledger}
+            self.assertFalse(by_rel[moved_rel]["on_disk_now"])
+            self.assertTrue(by_rel[kept_rel]["on_disk_now"])
+            self.assertEqual(by_rel[moved_rel]["canonical_uid"], moved_cuid)
+
+            # 3. alt_files_dir safely resolves moved PDF without allowing traversal
+            reader.set_alt_files_dir(alt_dir)
+            resolved_alt = reader.resolve_safe_path(moved_rel)
+            self.assertEqual(resolved_alt, alt_target.resolve())
+            self.assertIsNone(reader.resolve_safe_path("../alt_pdf_backup/moved_qc.pdf"))
+            atts_alt = {a["att_uid"]: a for a in reader.get_record_attachments("p1_active_1")}
+            self.assertTrue(atts_alt["att_moved_1"]["file_exists"])
+            self.assertEqual(Path(atts_alt["att_moved_1"]["abs_path"]).resolve(), alt_target.resolve())
+
+            # 4. Lifecycle & KHSX filters
+            active_rows = reader.search_records(subsystem_code="part1_bo234", usage_status="Đang sử dụng")
+            self.assertEqual([r["record_uid"] for r in active_rows], ["p1_active_1"])
+            inactive_rows = reader.search_records(subsystem_code="part1_bo234", usage_status="Không còn sử dụng")
+            self.assertEqual([r["record_uid"] for r in inactive_rows], ["p1_inactive_2"])
+            khsx_yes = reader.search_records(subsystem_code="part1_bo234", khsx_status="Có")
+            self.assertEqual([r["record_uid"] for r in khsx_yes], ["p1_active_1"])
+            khsx_no = reader.search_records(subsystem_code="part1_bo234", khsx_status="Không")
+            self.assertEqual([r["record_uid"] for r in khsx_no], ["p1_inactive_2"])
+            cancelled_all = reader.search_records(subsystem_code="ALL", usage_status="Đã hủy")
+            self.assertEqual([r["record_uid"] for r in cancelled_all], ["p3_cancelled_1"])
+
+            # 5. build_update_crawler_args selective / new_only / force_all modes
+            args_new = lookup_app.build_update_crawler_args(
+                incremental=True, storage_dir=data_dir, target_scope="part1", update_file_mode="new_only"
+            )
+            self.assertIn("--update-file-mode", args_new)
+            self.assertIn("new_only", args_new)
+            self.assertNotIn("--force-redownload-all", args_new)
+
+            uid_json = root / "uids.json"
+            args_sel = lookup_app.build_update_crawler_args(
+                incremental=True,
+                storage_dir=data_dir,
+                target_scope="all",
+                update_file_mode="selective",
+                redownload_uids_file=uid_json,
+            )
+            self.assertIn("--update-file-mode", args_sel)
+            self.assertIn("selective", args_sel)
+            self.assertIn("--redownload-uids-file", args_sel)
+            self.assertIn(str(uid_json), args_sel)
+            self.assertNotIn("--force-redownload-all", args_sel)
+
+            args_force = lookup_app.build_update_crawler_args(
+                incremental=False, storage_dir=data_dir, target_scope="part1", update_file_mode="force_all"
+            )
+            self.assertIn("--update-file-mode", args_force)
+            self.assertIn("force_all", args_force)
+            self.assertIn("--force-redownload-all", args_force)
+
 
 class TestOfflineLookupAppWidgets(unittest.TestCase):
     def test_sidebar_embedded_bom_equip_14_listboxes_and_incremental_default(self) -> None:
@@ -1325,6 +1514,372 @@ class TestOfflineLookupAppWidgets(unittest.TestCase):
                 self.assertEqual(app._active_nav_key, "part1_bo234")
             finally:
                 app._on_close()
+
+    def test_moved_pdf_badges_lifecycle_ui_ledger_dialog_and_selective_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            alt_dir = root / "alt_backup"
+            alt_dir.mkdir(parents=True, exist_ok=True)
+            cfg_path = root / "temp_config.json"
+            common.save_config(
+                common.AppConfig(storage_dir=str(data_dir), read_dir=str(data_dir)),
+                cfg_path,
+            )
+
+            p1_exporter.upsert_records(
+                data_dir,
+                [
+                    {
+                        "record_uid": "ui_mov_p1_act",
+                        "item_code": "MTR-UIMOV-1",
+                        "doc_no": "DOC-UIMOV-1",
+                        "title": "Active Moved Motor",
+                        "department": "Line 1",
+                        "status": "Có",
+                        "khsx_status": "Có",
+                        "doc_status": "Đang sử dụng",
+                        "is_active": 1,
+                        "extra": {
+                            "categories": [
+                                {
+                                    "category": "2. Quy cách sản phẩm",
+                                    "items": [
+                                        {
+                                            "doc_label": "QC-M",
+                                            "title": "ui_moved.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/ui_moved.pdf",
+                                            "original_filename": "ui_moved.pdf",
+                                        },
+                                        {
+                                            "doc_label": "QC-K",
+                                            "title": "ui_kept.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/ui_kept.pdf",
+                                            "original_filename": "ui_kept.pdf",
+                                        },
+                                    ],
+                                }
+                            ]
+                        },
+                        "attachments": [
+                            {
+                                "att_uid": "att_ui_mov",
+                                "original_filename": "ui_moved.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/ui_moved.pdf",
+                                "content_bytes": b"%PDF-1.4 UI_MOVED",
+                            },
+                            {
+                                "att_uid": "att_ui_kept",
+                                "original_filename": "ui_kept.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/ui_kept.pdf",
+                                "content_bytes": b"%PDF-1.4 UI_KEPT",
+                            },
+                        ],
+                    },
+                    {
+                        "record_uid": "ui_mov_p1_inact",
+                        "item_code": "MTR-UIMOV-2",
+                        "doc_no": "DOC-UIMOV-2",
+                        "title": "Inactive Motor",
+                        "department": "Line 2",
+                        "status": "Không",
+                        "khsx_status": "Không",
+                        "doc_status": "Không còn sử dụng",
+                        "is_active": 0,
+                    },
+                ],
+                subsystem_code="part1_bo234",
+            )
+
+            # Deduplicate into shared_files/ canonical vault, then move ui_moved.pdf out into alt_dir
+            p1_exporter.migrate_to_canonical_vault(data_dir)
+            pre_reader = lookup_app.OfflineCatalogReader(data_dir)
+            pre_atts = {a["att_uid"]: a for a in pre_reader.get_record_attachments("ui_mov_p1_act")}
+            moved_cuid = pre_atts["att_ui_mov"]["canonical_uid"]
+            self.assertTrue(bool(moved_cuid))
+            orig_moved_path = Path(pre_atts["att_ui_mov"]["abs_path"])
+            (alt_dir / "ui_moved.pdf").write_bytes(orig_moved_path.read_bytes())
+            orig_moved_path.unlink()
+
+            try:
+                app = lookup_app.OfflineLookupApp(config_path=cfg_path)
+            except tk.TclError as exc:
+                self.skipTest(f"Tk display unavailable in this environment: {exc}")
+                return
+
+            try:
+                def _wait_ready(start_ts: float) -> None:
+                    if (
+                        (app._current_records and app._current_p1_structured is not None)
+                        or (time.monotonic() - start_ts) >= 5.0
+                    ):
+                        app.quit()
+                    else:
+                        app.after(30, lambda: _wait_ready(start_ts))
+
+                app.after(30, lambda: _wait_ready(time.monotonic()))
+                app.mainloop()
+
+                self.assertEqual(app._selected_update_file_mode(), "new_only")
+                self.assertTrue(app.incremental_var.get())
+
+                app.records_tree.selection_set("ui_mov_p1_act")
+                app._load_record_context("ui_mov_p1_act")
+                app.update_idletasks()
+
+                # 1. Moved PDF vs On-disk PDF badges + lifecycle badge
+                slot2_lines = list(app._cat_listboxes[1].get(0, "end"))
+                self.assertTrue(any("[📦 Đã tải (đã di chuyển tệp)]" in ln and "ui_moved.pdf" in ln for ln in slot2_lines))
+                self.assertTrue(any("[✔ Sẵn sàng mở]" in ln and "ui_kept.pdf" in ln for ln in slot2_lines))
+                mov_vals = app.attachments_tree.item("att_ui_mov", "values")
+                self.assertIn("[📦 Đã tải (đã di chuyển tệp)]", str(mov_vals[0]))
+                self.assertIn("di chuyển", str(mov_vals[4]))
+                self.assertEqual(app.p1_doc_status_badge.cget("text"), "Đang sử dụng")
+
+                # 2. Lifecycle filter in UI
+                app.p1_usage_status_var.set("Không còn sử dụng")
+                app._run_search_now()
+                app.after(150, app.quit)
+                app.mainloop()
+                self.assertEqual(list(app.records_tree.get_children()), ["ui_mov_p1_inact"])
+
+                app.p1_usage_status_var.set("Tình trạng: Tất cả")
+                app._run_search_now()
+                app.after(150, app.quit)
+                app.mainloop()
+                self.assertEqual(len(app.records_tree.get_children()), 2)
+
+                # 3. Interactive Downloaded-Files Ledger dialog + Select all moved -> Selective mode
+                app._open_downloaded_files_ledger_dialog()
+                dlg = app._active_ledger_dlg
+                self.assertIsNotNone(dlg)
+                dlg.ledger_disk_var.set("Đã di chuyển (thiếu trên đĩa)")
+                dlg.refresh_view()
+                self.assertEqual(list(dlg.ledger_tree.get_children()), [moved_cuid])
+                dlg.select_all_moved()
+                dlg.apply_and_close()
+                self.assertEqual(app._selected_redownload_uids, {moved_cuid})
+                self.assertEqual(app._selected_update_file_mode(), "selective")
+
+                # 4. Setting alt_files_dir resolves moved PDF immediately on reload
+                app._set_alt_files_dir(alt_dir)
+                app.reload_catalog_async()
+                app.after(200, app.quit)
+                app.mainloop()
+                app.records_tree.selection_set("ui_mov_p1_act")
+                app._load_record_context("ui_mov_p1_act")
+                app.update_idletasks()
+                slot2_alt = list(app._cat_listboxes[1].get(0, "end"))
+                self.assertTrue(any("[✔ Sẵn sàng mở]" in ln and "ui_moved.pdf" in ln for ln in slot2_alt))
+            finally:
+                app._on_close()
+
+    def test_part3_active_ok_priority_hyphenless_bom_appearance_fallback_and_equip_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Seed Part 3 with cancelled `null` revision uploaded AFTER active `ok` revision + `REV .pdf` 404
+            p1_exporter.upsert_records(
+                root,
+                [
+                    {
+                        "record_uid": "p3_98bzu_active",
+                        "doc_no": "98-BZU",
+                        "item_code": "98-BZU",
+                        "title": "Washer Active",
+                        "status": "Đang hiệu lực",
+                        "updated_at": "2026-12-07T06:26:58Z",
+                        "attachments": [
+                            {
+                                "original_filename": "98-BZU REV .pdf",
+                                "source_url": "https://192.168.40.23/TLCTSX/CHO%20CONG%20NHAN/98-BZU%20REV%20.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                            },
+                            {
+                                "original_filename": "98-BZU.pdf",
+                                "source_url": "https://192.168.40.23/TLCTSX/BanVeLinhKien/98-BZU.pdf",
+                                "content_bytes": b"%PDF-1.4 ACTIVE_98BZU",
+                            },
+                        ],
+                    },
+                    {
+                        "record_uid": "p3_98bzu_cancelled",
+                        "doc_no": "98-BZU",
+                        "item_code": "98-BZU",
+                        "title": "Washer Cancelled",
+                        "status": "Đã hủy",
+                        "updated_at": "2026-12-07T06:27:19Z",
+                        "attachments": [
+                            {
+                                "original_filename": "null98-BZU REV .pdf",
+                                "source_url": "http://vdm-intramart/imart/null98-BZU%20REV%20.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                            }
+                        ],
+                    },
+                ],
+                subsystem_code="part3_banve",
+            )
+
+            # 2. Seed Part 1 motors: one `Có KHSX` motor owning `K-025267.pdf` in BanVeNgoaiQuan,
+            #    one `4 điểm` `Không KHSX` motor whose `K-025267` link returned 404, and one `2 điểm` sub-assembly
+            p1_exporter.upsert_records(
+                root,
+                [
+                    {
+                        "record_uid": "p1_mtr_owner",
+                        "item_code": "FC140RE70782N",
+                        "doc_no": "FC140RE-70782N",
+                        "title": "FC140RE70782N",
+                        "status": "Có",
+                        "extra": {
+                            "product_type": "FC140RE",
+                            "set_type": "4 điểm",
+                            "khsx": "Có",
+                            "columns": {"Ghi chú khách hàng": "Note mentioning Line 99"},
+                            "categories": [
+                                {
+                                    "category": "8. Bản vẽ ngoại quan",
+                                    "items": [
+                                        {
+                                            "doc_label": "70782N K-025267",
+                                            "title": "70782N K-025267.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/Ngoai%20Quan/70782N%20K-025267.pdf",
+                                            "original_filename": "70782N K-025267.pdf",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                        "attachments": [
+                            {
+                                "original_filename": "70782N K-025267.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/Ngoai%20Quan/70782N%20K-025267.pdf",
+                                "content_bytes": b"%PDF-1.4 K025267_REAL",
+                            }
+                        ],
+                    },
+                    {
+                        "record_uid": "p1_mtr_404_nq",
+                        "item_code": "FC140RE70767K",
+                        "doc_no": "FC140RE-70767K",
+                        "title": "FC140RE70767K",
+                        "department": "L31",
+                        "status": "Không",
+                        "extra": {
+                            "product_type": "FC140RE",
+                            "set_type": "4 điểm",
+                            "khsx": "Không",
+                            "categories": [
+                                {
+                                    "category": "8. Bản vẽ ngoại quan",
+                                    "items": [
+                                        {
+                                            "doc_label": "70767K K-025267",
+                                            "title": "70767K K-025267.pdf",
+                                            "source_url": "http://192.168.40.23/TLCTSX/Ngoai%20Quan/70767K%20K-025267.pdf",
+                                            "original_filename": "70767K K-025267.pdf",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                        "attachments": [
+                            {
+                                "original_filename": "70767K K-025267.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/Ngoai%20Quan/70767K%20K-025267.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                            }
+                        ],
+                    },
+                    {
+                        "record_uid": "p1_2diem_sub",
+                        "item_code": "10JFAAAA11",
+                        "title": "Rotor 2 điểm",
+                        "status": "Có",
+                        "extra": {"set_type": "2 điểm"},
+                    },
+                ],
+                subsystem_code="part1_bo234",
+            )
+            p1_exporter.upsert_bom_items(
+                root,
+                [
+                    {
+                        "model": "FC140RE",
+                        "mtr_code": "FC140RE70767K",
+                        "part_no": "98BZU",
+                        "comp_code": "98BZU",
+                        "comp_name": "Washer",
+                        "customer_code": "C1",
+                        "customer_name": "MAGNA",
+                        "pm_level": "1",
+                    }
+                ],
+            )
+            p1_exporter.upsert_equipment_items(
+                root,
+                [
+                    {
+                        "equip_id": "1",
+                        "process_code": "FC140",
+                        "process_name": "Lắp ráp họ FC140",
+                        "device_name": "Máy cân bằng",
+                        "device_code": "EQ-FC140-01",
+                        "quantity": "2",
+                    }
+                ],
+            )
+            p1_exporter.migrate_to_canonical_vault(root)
+
+            reader = lookup_app.OfflineCatalogReader(root)
+
+            # A. Active Part 3 row ranks above Cancelled row despite older `updated_at`
+            p3_list = reader.search_records(subsystem_code="part3_banve")
+            self.assertEqual([r["record_uid"] for r in p3_list], ["p3_98bzu_active", "p3_98bzu_cancelled"])
+
+            # B. Pagination (`limit=1, offset=0` -> `last_search_has_more=True`; `offset=1` -> second row)
+            page1 = reader.search_records(subsystem_code="part3_banve", limit=1, offset=0)
+            self.assertEqual([r["record_uid"] for r in page1], ["p3_98bzu_active"])
+            self.assertTrue(reader.last_search_has_more)
+            page2 = reader.search_records(subsystem_code="part3_banve", limit=1, offset=1)
+            self.assertEqual([r["record_uid"] for r in page2], ["p3_98bzu_cancelled"])
+
+            # C. `get_record_attachments` sorts `98-BZU.pdf` (`ok`) BEFORE `98-BZU REV .pdf` (`404`) (RC-1D)
+            atts = reader.get_record_attachments("p3_98bzu_active")
+            self.assertEqual(atts[0]["original_filename"], "98-BZU.pdf")
+            self.assertTrue(atts[0]["file_exists"])
+
+            # D. Hyphenless BOM `98BZU` resolves to `p3_98bzu_active` (`file_exists=True`) instead of cancelled `null` (RC-1C)
+            hits_98 = reader.find_part3_drawing_for_component("98BZU")
+            self.assertGreaterEqual(len(hits_98), 1)
+            self.assertEqual(hits_98[0]["record_uid"], "p3_98bzu_active")
+            self.assertTrue(hits_98[0]["file_exists"])
+
+            # E. Motor `FC140RE70767K` gets sibling `K-025267` appearance drawing fallback + `FC140` family equipment + BOM Part 3 OK
+            sdet = reader.get_part1_structured_detail("p1_mtr_404_nq")
+            assert sdet is not None
+            slot8_items = sdet["categories_14"][7]["items"]
+            fb_items = [it for it in slot8_items if it.get("is_fallback_hint")]
+            self.assertEqual(len(fb_items), 1)
+            self.assertTrue(fb_items[0]["file_exists"])
+            self.assertIn("K-025267", fb_items[0]["fallback_badge"])
+            self.assertEqual(len(sdet["cross_links"]["equipment_matches"]), 1)
+            self.assertEqual(sdet["cross_links"]["equipment_matches"][0]["process_code"], "FC140")
+            self.assertTrue(sdet["cross_links"]["bom_matches"][0]["part3_file_exists"])
+
+            # F. `2 điểm` record carries card note explaining why appearance drawing is N/A
+            sdet_2d = reader.get_part1_structured_detail("p1_2diem_sub")
+            assert sdet_2d is not None
+            self.assertIn("2/3 điểm", sdet_2d["categories_14"][7]["note"])
+
+            # G. `department` filter does NOT bleed into non-department customer note columns
+            dept_bleed = reader.search_records(
+                subsystem_code="part1_bo234", filters={"department": "Line 99"}
+            )
+            self.assertEqual(dept_bleed, [])
 
 
 if __name__ == "__main__":

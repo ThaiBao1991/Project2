@@ -318,6 +318,9 @@ def export_subsystem_outputs(
         rel_export = _rel_from_exports(resolved_abs, exports_dir) if resolved_abs is not None else ""
         cuid = _opt_str(row["canonical_uid"]) if "canonical_uid" in row.keys() else ""
         ref_cnt = shared_ref_counts.get(cuid, 1 if file_exists else 0) if cuid else (1 if file_exists else 0)
+        src_url_clean = _opt_str(row["source_url"])
+        if "/imart/null" in src_url_clean.lower() or src_url_clean.lower().startswith("null"):
+            src_url_clean = ""
         item = {
             "att_uid": row["att_uid"],
             "subsystem_code": row["subsystem_code"],
@@ -335,7 +338,7 @@ def export_subsystem_outputs(
             "file_ext": _opt_str(row["file_ext"]),
             "file_size": row["file_size"],
             "sha256": _opt_str(row["sha256"]),
-            "source_url": _opt_str(row["source_url"]),
+            "source_url": src_url_clean,
             "download_status": _opt_str(row["download_status"]),
             "http_status": row["http_status"],
             "error_message": _opt_str(row["error_message"]),
@@ -380,9 +383,9 @@ def export_subsystem_outputs(
         primary_abs = primary_att["abs_path"] if primary_att else ""
         primary_export_rel = primary_att["rel_from_exports"] if primary_att else ""
 
-        all_local_rels = "; ".join(a["local_relpath"] for a in rec_atts if a["local_relpath"])
-        all_abs = "; ".join(a["abs_path"] for a in rec_atts if a["abs_path"])
-        cross_link_keys = "; ".join(links_by_record.get(rec_uid, []))
+        all_local_rels = _cap_excel_cell("; ".join(a["local_relpath"] for a in rec_atts if a["local_relpath"]))
+        all_abs = _cap_excel_cell("; ".join(a["abs_path"] for a in rec_atts if a["abs_path"]))
+        cross_link_keys = _cap_excel_cell("; ".join(links_by_record.get(rec_uid, [])))
 
         raw_rel = _opt_str(rec["raw_page_relpath"])
         raw_abs = _resolve_under_root(storage_root, raw_rel)
@@ -567,7 +570,7 @@ def export_subsystem_outputs(
                     "",
                     "",
                     "",
-                    1 if not a["file_exists"] else 0,
+                    1 if (a["download_status"] == "ok" and not a["file_exists"]) else 0,
                     a["record_uid"],
                     a["att_uid"],
                     a["original_filename"],
@@ -996,7 +999,7 @@ def export_all_parts_outputs(storage_dir: Union[str, Path]) -> Dict[str, Any]:
                         "",
                         "",
                         "",
-                        1 if not a["file_exists"] else 0,
+                        1 if (a["download_status"] == "ok" and not a["file_exists"]) else 0,
                         a["record_uid"],
                         a["att_uid"],
                         a["original_filename"],
@@ -1061,11 +1064,13 @@ def export_all_parts_outputs(storage_dir: Union[str, Path]) -> Dict[str, Any]:
                 primary_abs = primary_att["abs_path"] if primary_att else ""
                 primary_export_rel = primary_att["rel_from_exports"] if primary_att else ""
 
-                all_local_rels = "; ".join(
-                    a["local_relpath"] for a in rec_atts if a["local_relpath"]
+                all_local_rels = _cap_excel_cell(
+                    "; ".join(a["local_relpath"] for a in rec_atts if a["local_relpath"])
                 )
-                all_abs = "; ".join(a["abs_path"] for a in rec_atts if a["abs_path"])
-                cross_link_keys = "; ".join(links_by_record.get(rec_uid, []))
+                all_abs = _cap_excel_cell(
+                    "; ".join(a["abs_path"] for a in rec_atts if a["abs_path"])
+                )
+                cross_link_keys = _cap_excel_cell("; ".join(links_by_record.get(rec_uid, [])))
 
                 raw_rel = _opt_str(rec["raw_page_relpath"])
                 raw_abs = _resolve_under_root(storage_root, raw_rel)

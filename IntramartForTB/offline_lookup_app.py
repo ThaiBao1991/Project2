@@ -22,7 +22,8 @@ import tkinter as tk
 import unicodedata
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from urllib.parse import unquote
 
 import customtkinter as ctk
 
@@ -52,6 +53,12 @@ from intramart_common import (
 from part1_bo234_exporter import (
     export_downloaded_files_ledger as _exporter_export_downloaded_files_ledger,
     get_downloaded_files_ledger as _exporter_get_downloaded_files_ledger,
+    make_canonical_uid as _exporter_make_canonical_uid,
+)
+from vault_repair_and_audit import (
+    format_repair_report_markdown,
+    needs_offline_vault_repair,
+    repair_offline_vault,
 )
 
 MAX_EXCEL_CELL_CHARS = 32000
@@ -61,6 +68,8 @@ _CAT_NUM_PREFIX_RE = re.compile(r"^\s*\d+\.\s*")
 _PERCENT_HEX_RE = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _CORE_CODE_TAIL_RE = re.compile(r"(\d{4,6}[A-Z]{1,3})$")
 _DRAWING_BASE_RE = re.compile(r"(-[A-Z]+)\d+$")
+_K_DRAWING_CODE_RE = re.compile(r"\b(K\d?-\d{4,8}[A-Z]?)\b", re.IGNORECASE)
+_MOTOR_FAMILY_PREFIX_RE = re.compile(r"^([A-Z]{2,4}\d{2,4})")
 
 EXPORT_COLUMNS: Tuple[str, ...] = (
     "record_uid",
@@ -260,7 +269,16 @@ def _derive_record_lifecycle_info(
             is_active = 0 if fold_vietnamese_text(str(raw_active)) in ("0", "false", "no", "inactive") else 1
     else:
         combo_f = fold_vietnamese_text(f"{doc_status} {status_clean} {scope_f}")
-        inactive_markers = ("da huy", "khong con su dung", "huy", "ngung", "cancelled", "canceled", "inactive")
+        inactive_markers = (
+            "da huy",
+            "khong con su dung",
+            "khong su dung",
+            "huy",
+            "ngung",
+            "cancelled",
+            "canceled",
+            "inactive",
+        )
         is_active = 0 if any(m in combo_f for m in inactive_markers) else 1
 
     if is_active == 0 and fold_vietnamese_text(doc_status) in ("", "dang su dung", "co", "khong"):
@@ -332,25 +350,39 @@ def _extract_core_codes(code: str) -> List[str]:
 
 
 def _extract_drawing_base_codes(code: str) -> List[str]:
-    """Normalize drawing/component codes such as 10-JFAAA-A11 <-> 10-JFAAA-A <-> 10JFAAAA11."""
+    """Normalize drawing/component codes such as 10-JFAAA-A11 <-> 10-JFAAA-A <-> 10JFAAAA11 and 98BZU <-> 98-BZU."""
     norm = normalize_link_key(code)
     if not norm:
         return []
-    bases = [norm]
+    bases: List[str] = []
+
+    def _push(val: str) -> None:
+        if val and val not in bases:
+            bases.append(val)
+
+    _push(norm)
     base1 = _DRAWING_BASE_RE.sub(r"\1", norm)
-    if base1 and base1 not in bases:
-        bases.append(base1)
+    _push(base1)
     if "-" in norm:
         prefix = norm.rsplit("-", 1)[0]
-        if len(prefix) >= 5 and prefix not in bases:
-            bases.append(prefix)
+        if len(prefix) >= 5:
+            _push(prefix)
     compact = re.sub(r"[^A-Z0-9]+", "", norm)
-    if compact and len(compact) >= 5 and compact not in bases:
-        bases.append(compact)
+    if compact and len(compact) >= 5:
+        _push(compact)
+        # Bridge hyphenless BOM component codes (`98BZU` -> `98-BZU`, `10JFAAAA11` -> `10-JFAAA-A`)
+        if compact[:2].isdigit() and len(compact) >= 5:
+            _push(f"{compact[:2]}-{compact[2:]}")
+            if len(compact) >= 8 and compact[7].isalpha():
+                _push(f"{compact[:2]}-{compact[2:7]}-{compact[7]}")
+            if len(compact) == 7:
+                _push(f"{compact[:2]}-{compact[2:7]}")
     if len(compact) >= 8 and any(ch.isalpha() for ch in compact):
         c_prefix = re.sub(r"\d{1,2}$", "", compact)
-        if len(c_prefix) >= 6 and c_prefix not in bases:
-            bases.append(c_prefix)
+        if len(c_prefix) >= 6:
+            _push(c_prefix)
+            if c_prefix[:2].isdigit() and len(c_prefix) >= 5:
+                _push(f"{c_prefix[:2]}-{c_prefix[2:]}")
     return bases
 
 
@@ -561,6 +593,7 @@ class OfflineCatalogReader:
         self._p3_index_cache_key: Optional[Tuple[Any, ...]] = None
         self._p3_base_to_uids: Dict[str, List[str]] = {}
         self._p3_links_by_uid: Dict[str, List[str]] = {}
+        self.last_search_has_more: bool = False
 
     def set_alt_files_dir(self, path: Union[Path, str, None]) -> Optional[Path]:
         """Set or clear optional fallback PDF folder for moved-file resolution."""
@@ -601,12 +634,16 @@ class OfflineCatalogReader:
                     f"""
                     SELECT
                         a.record_uid,
-                        MIN(
-                            CASE
-                                WHEN a.download_status = 'ok' AND COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath, '') != ''
-                                THEN COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath)
-                                ELSE NULL
-                            END
+                        SUBSTR(
+                            MIN(
+                                CASE
+                                    WHEN a.download_status = 'ok' AND COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath, '') != ''
+                                    THEN (CASE WHEN UPPER(COALESCE(a.original_filename, '')) LIKE '% REV %' THEN '1|' ELSE '0|' END)
+                                         || COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath)
+                                    ELSE NULL
+                                END
+                            ),
+                            3
                         ) AS primary_local_relpath
                     FROM attachments a
                     LEFT JOIN canonical_files cf ON cf.canonical_uid = a.canonical_uid
@@ -620,12 +657,16 @@ class OfflineCatalogReader:
                     f"""
                     SELECT
                         record_uid,
-                        MIN(
-                            CASE
-                                WHEN download_status = 'ok' AND COALESCE(local_relpath, '') != ''
-                                THEN local_relpath
-                                ELSE NULL
-                            END
+                        SUBSTR(
+                            MIN(
+                                CASE
+                                    WHEN download_status = 'ok' AND COALESCE(local_relpath, '') != ''
+                                    THEN (CASE WHEN UPPER(COALESCE(original_filename, '')) LIKE '% REV %' THEN '1|' ELSE '0|' END)
+                                         || local_relpath
+                                    ELSE NULL
+                                END
+                            ),
+                            3
                         ) AS primary_local_relpath
                     FROM attachments
                     WHERE record_uid IN ({ph})
@@ -657,12 +698,16 @@ class OfflineCatalogReader:
                         COUNT(*) AS att_total,
                         SUM(CASE WHEN a.download_status = 'ok' THEN 1 ELSE 0 END) AS att_ok,
                         SUM(CASE WHEN a.download_status != 'ok' THEN 1 ELSE 0 END) AS att_failed,
-                        MIN(
-                            CASE
-                                WHEN a.download_status = 'ok' AND COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath, '') != ''
-                                THEN COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath)
-                                ELSE NULL
-                            END
+                        SUBSTR(
+                            MIN(
+                                CASE
+                                    WHEN a.download_status = 'ok' AND COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath, '') != ''
+                                    THEN (CASE WHEN UPPER(COALESCE(a.original_filename, '')) LIKE '% REV %' THEN '1|' ELSE '0|' END)
+                                         || COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath)
+                                    ELSE NULL
+                                END
+                            ),
+                            3
                         ) AS primary_local_relpath
                     FROM attachments a
                     LEFT JOIN canonical_files cf ON cf.canonical_uid = a.canonical_uid
@@ -679,12 +724,16 @@ class OfflineCatalogReader:
                         COUNT(*) AS att_total,
                         SUM(CASE WHEN download_status = 'ok' THEN 1 ELSE 0 END) AS att_ok,
                         SUM(CASE WHEN download_status != 'ok' THEN 1 ELSE 0 END) AS att_failed,
-                        MIN(
-                            CASE
-                                WHEN download_status = 'ok' AND COALESCE(local_relpath, '') != ''
-                                THEN local_relpath
-                                ELSE NULL
-                            END
+                        SUBSTR(
+                            MIN(
+                                CASE
+                                    WHEN download_status = 'ok' AND COALESCE(local_relpath, '') != ''
+                                    THEN (CASE WHEN UPPER(COALESCE(original_filename, '')) LIKE '% REV %' THEN '1|' ELSE '0|' END)
+                                         || local_relpath
+                                    ELSE NULL
+                                END
+                            ),
+                            3
                         ) AS primary_local_relpath
                     FROM attachments
                     WHERE record_uid IN ({ph})
@@ -1245,15 +1294,30 @@ class OfflineCatalogReader:
                 if not _tokens_match(tokens, hay, [normalize_link_key(str(rec.get("department") or ""))]):
                     return False
             elif fkey == "department":
-                hay = " ".join(
-                    p
-                    for p in (
-                        fold_vietnamese_text(str(rec.get("department") or "")),
-                        cols_folded,
-                    )
-                    if p
-                )
-                if not _tokens_match(tokens, hay, [normalize_link_key(str(rec.get("department") or ""))]):
+                dept_col_parts = [fold_vietnamese_text(str(rec.get("department") or ""))]
+                dept_norms = [normalize_link_key(str(rec.get("department") or ""))]
+                raw_cols = extra_dict.get("columns")
+                if isinstance(raw_cols, dict):
+                    for ck, cv in raw_cols.items():
+                        ck_f = fold_vietnamese_text(str(ck))
+                        if any(
+                            dk in ck_f
+                            for dk in (
+                                "bo mon",
+                                "phong ban",
+                                "line",
+                                "phong",
+                                "dept",
+                                "department",
+                                "noi phat hanh",
+                                "noi ap dung",
+                                "bo phan",
+                            )
+                        ):
+                            dept_col_parts.append(fold_vietnamese_text(str(cv or "")))
+                            dept_norms.append(normalize_link_key(str(cv or "")))
+                hay = " ".join(p for p in dept_col_parts if p)
+                if not _tokens_match(tokens, hay, [n for n in dept_norms if n]):
                     return False
             elif fkey == "khsx":
                 khsx_raw = fold_vietnamese_text(
@@ -1397,8 +1461,12 @@ class OfflineCatalogReader:
         filters: Optional[Dict[str, str]] = None,
         file_ext: str = "",
         file_status: str = "",
+        usage_status: str = "",
+        khsx_status: str = "",
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Search catalog records across one or ALL subsystems with multi-field + file filters."""
+        """Search catalog records across one or ALL subsystems with multi-field + file + lifecycle filters."""
+        self.last_search_has_more = False
         sub_filter = self._normalize_subsystem_filter(subsystem_code)
 
         if not self.db_path.is_file():
@@ -1482,32 +1550,48 @@ class OfflineCatalogReader:
                 params.append(pat_raw)
             where_clauses.append(f"({' OR '.join(tok_ors)})")
 
+        clean_usage_folded = fold_vietnamese_text(str(usage_status or "").strip())
+        if clean_usage_folded in ("tat ca", "all", "--", "tinh trang: tat ca"):
+            clean_usage_folded = ""
+        clean_khsx_folded = fold_vietnamese_text(str(khsx_status or "").strip())
+        if clean_khsx_folded in ("tat ca", "all", "--", "khsx: tat ca"):
+            clean_khsx_folded = ""
+
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        safe_offset = max(0, int(offset or 0))
         sql_limit = ""
         if (
             not compiled_tokens
             and not compiled_filters
             and not bom_part_query
+            and not clean_usage_folded
+            and not clean_khsx_folded
             and limit
             and limit > 0
         ):
-            sql_limit = f"LIMIT {int(limit) + 50}"
-
-        sql = f"""
-            SELECT
-                r.*,
-                COALESCE(s.name, r.subsystem_code) AS subsystem_name
-            FROM catalog_records r
-            LEFT JOIN subsystems s ON s.code = r.subsystem_code
-            {where_sql}
-            ORDER BY r.updated_at DESC, r.subsystem_code ASC, r.item_code ASC, r.record_uid ASC
-            {sql_limit}
-        """
+            sql_limit = f"LIMIT {safe_offset + int(limit) + 50}"
 
         conn: Optional[sqlite3.Connection] = None
         try:
             conn = self._connect_ro()
             tables = self._existing_tables(conn)
+            rec_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(catalog_records)").fetchall()
+            }
+            active_order = "COALESCE(r.is_active, 1) DESC, " if "is_active" in rec_cols else ""
+            code_nonempty_order = (
+                "CASE WHEN COALESCE(NULLIF(TRIM(r.item_code), ''), NULLIF(TRIM(r.doc_no), ''), '') IN ('', '-') THEN 1 ELSE 0 END ASC, "
+            )
+            sql = f"""
+                SELECT
+                    r.*,
+                    COALESCE(s.name, r.subsystem_code) AS subsystem_name
+                FROM catalog_records r
+                LEFT JOIN subsystems s ON s.code = r.subsystem_code
+                {where_sql}
+                ORDER BY {active_order}{code_nonempty_order}r.subsystem_code ASC, COALESCE(NULLIF(TRIM(r.item_code), ''), NULLIF(TRIM(r.doc_no), ''), r.title) ASC, r.updated_at DESC, r.record_uid ASC
+                {sql_limit}
+            """
 
             bom_mtr_norms: Optional[set[str]] = None
             if bom_part_query:
@@ -1541,6 +1625,7 @@ class OfflineCatalogReader:
                         )
 
             results: List[Dict[str, Any]] = []
+            matched_seen = 0
             for row in rows:
                 rec = dict(row)
                 sub_code = str(rec.get("subsystem_code") or "")
@@ -1552,6 +1637,29 @@ class OfflineCatalogReader:
                     continue
 
                 extra_dict = _parse_extra_dict(rec.get("extra_json"))
+                is_act, khsx_val, doc_stat_val = _derive_record_lifecycle_info(rec, extra_dict)
+                rec["is_active"] = is_act
+                rec["khsx_status"] = khsx_val
+                rec["doc_status"] = doc_stat_val
+
+                if clean_usage_folded:
+                    ds_f = fold_vietnamese_text(doc_stat_val)
+                    if clean_usage_folded == "dang su dung":
+                        if is_act != 1 or any(m in ds_f for m in ("da huy", "khong con su dung", "khong su dung")):
+                            continue
+                    elif clean_usage_folded == "da huy":
+                        if "da huy" not in ds_f and not (is_act == 0 and "khong con su dung" not in ds_f and "khong su dung" not in ds_f):
+                            continue
+                    elif clean_usage_folded in ("khong con su dung", "khong su dung"):
+                        if "khong con su dung" not in ds_f and "khong su dung" not in ds_f and is_act != 0:
+                            continue
+                    elif clean_usage_folded not in ds_f:
+                        continue
+
+                if clean_khsx_folded:
+                    if fold_vietnamese_text(khsx_val) != clean_khsx_folded:
+                        continue
+
                 rec["product_type"] = _extract_product_type(rec, extra_dict)
                 rec["pkg_pallet"] = str(extra_dict.get("pkg_pallet") or "")
                 rec["pkg_carton"] = str(extra_dict.get("pkg_carton") or "")
@@ -1640,9 +1748,13 @@ class OfflineCatalogReader:
                     ):
                         continue
 
-                results.append(rec)
+                matched_seen += 1
+                if matched_seen <= safe_offset:
+                    continue
                 if limit and limit > 0 and len(results) >= limit:
+                    self.last_search_has_more = True
                     break
+                results.append(rec)
 
             if results:
                 matched_uids = [str(r["record_uid"]) for r in results]
@@ -1902,8 +2014,12 @@ class OfflineCatalogReader:
             if uid and lk:
                 links_by_uid.setdefault(uid, []).append(lk)
 
+        rec_cols = {
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(catalog_records)").fetchall()
+        }
+        p3_order = "ORDER BY COALESCE(is_active, 1) DESC, doc_no ASC, item_code ASC" if "is_active" in rec_cols else "ORDER BY doc_no ASC, item_code ASC"
         rec_rows = conn.execute(
-            "SELECT record_uid, item_code, manage_no, doc_no FROM catalog_records WHERE subsystem_code = 'part3_banve'"
+            f"SELECT record_uid, item_code, manage_no, doc_no FROM catalog_records WHERE subsystem_code = 'part3_banve' {p3_order}"
         ).fetchall()
         for rr in rec_rows:
             uid = str(rr["record_uid"] or "")
@@ -1988,9 +2104,13 @@ class OfflineCatalogReader:
 
             rec["matched_key"] = shared[0]
             rec["match_reason"] = f"Khớp mã bản vẽ linh kiện {shared[0]}"
+            extra_d = _parse_extra_dict(rec.get("extra_json"))
+            ia, ks, ds = _derive_record_lifecycle_info(rec, extra_d)
+            rec["is_active"] = ia
+            rec["khsx_status"] = ks
+            rec["doc_status"] = ds
             matches.append(rec)
 
-        matches.sort(key=lambda r: (str(r.get("doc_no") or ""), str(r.get("item_code") or "")))
         if matches:
             rel_map = self._fetch_primary_relpaths(conn, [str(m["record_uid"]) for m in matches])
             for m in matches:
@@ -1999,6 +2119,57 @@ class OfflineCatalogReader:
                 safe_p = self.resolve_safe_path(rel)
                 m["primary_abs_path"] = str(safe_p) if safe_p is not None else ""
                 m["file_exists"] = bool(safe_p is not None and safe_p.is_file())
+
+        # Fallback to Part 1 Category 10 (`BanVeLinhKien`) when Part 3 has no downloaded file on disk
+        if target_bases and not any(m.get("file_exists") for m in matches):
+            p1_bvlk_rows = conn.execute(
+                """
+                SELECT a.record_uid, a.original_filename, a.local_relpath, r.item_code, r.doc_no, r.title
+                FROM attachments a
+                JOIN catalog_records r ON r.record_uid = a.record_uid
+                WHERE a.subsystem_code = 'part1_bo234'
+                  AND a.download_status = 'ok'
+                  AND LOWER(COALESCE(a.local_relpath, '')) LIKE '%banvelinhkien/%'
+                """
+            ).fetchall()
+            for pr in p1_bvlk_rows:
+                stem = Path(str(pr["original_filename"] or pr["local_relpath"] or "")).stem
+                stem_bases = set(_extract_drawing_base_codes(stem))
+                shared_fb = sorted(target_bases & stem_bases)
+                if not shared_fb:
+                    continue
+                rel_fb = str(pr["local_relpath"] or "")
+                safe_fb = self.resolve_safe_path(rel_fb)
+                if safe_fb is not None and safe_fb.is_file():
+                    matches.append(
+                        {
+                            "record_uid": str(pr["record_uid"] or ""),
+                            "subsystem_code": "part1_bo234",
+                            "subsystem_name": SUBSYSTEMS["part1_bo234"].name,
+                            "item_code": stem,
+                            "manage_no": str(pr["item_code"] or ""),
+                            "doc_no": stem,
+                            "title": f"{stem} (từ Bộ 2.3.4 điểm: {pr['item_code'] or ''})",
+                            "status": "Đang sử dụng",
+                            "is_active": 1,
+                            "doc_status": "Đang sử dụng",
+                            "matched_key": shared_fb[0],
+                            "match_reason": f"Bản vẽ linh kiện từ Bộ 2.3.4 điểm ({shared_fb[0]})",
+                            "primary_local_relpath": rel_fb,
+                            "primary_abs_path": str(safe_fb),
+                            "file_exists": True,
+                        }
+                    )
+                    break
+
+        matches.sort(
+            key=lambda r: (
+                0 if r.get("file_exists") else 1,
+                0 if int(r.get("is_active") or 0) == 1 else 1,
+                str(r.get("doc_no") or ""),
+                str(r.get("item_code") or ""),
+            )
+        )
         return matches
 
     def find_part3_drawing_for_component(
@@ -2251,17 +2422,51 @@ class OfflineCatalogReader:
                         bm["part3_abs_path"] = ""
                         bm["part3_file_exists"] = False
 
-        if "equipment_items" in tables and ptype_norm:
-            eq_rows = conn.execute(
-                """
-                SELECT * FROM equipment_items
-                WHERE process_code_norm = ?
-                ORDER BY process_code ASC, device_code ASC, device_name ASC
-                LIMIT 500
-                """,
-                (ptype_norm,),
-            ).fetchall()
-            equipment_matches = [dict(r) for r in eq_rows]
+        if "equipment_items" in tables and (ptype_norm or item_code):
+            if ptype_norm:
+                eq_rows = conn.execute(
+                    """
+                    SELECT * FROM equipment_items
+                    WHERE process_code_norm = ?
+                    ORDER BY process_code ASC, device_code ASC, device_name ASC
+                    LIMIT 500
+                    """,
+                    (ptype_norm,),
+                ).fetchall()
+                equipment_matches = [dict(r) for r in eq_rows]
+
+            if not equipment_matches:
+                # Motor-family prefix fallback (e.g. RS385PH -> RS385, FC140RE -> FC140, RZ54AXA -> RZ54)
+                fam_prefixes: List[str] = []
+                for src_code in (ptype_norm, normalize_link_key(item_code)):
+                    if not src_code:
+                        continue
+                    compact_c = re.sub(r"[^A-Z0-9]+", "", src_code)
+                    m_fam = _MOTOR_FAMILY_PREFIX_RE.match(compact_c)
+                    if m_fam:
+                        fp = m_fam.group(1)
+                        if len(fp) >= 4 and fp not in fam_prefixes:
+                            fam_prefixes.append(fp)
+                    elif len(compact_c) >= 5 and compact_c[:5] not in fam_prefixes:
+                        fam_prefixes.append(compact_c[:5])
+                if fam_prefixes:
+                    eq_ors: List[str] = []
+                    eq_params: List[str] = []
+                    for fp in fam_prefixes[:4]:
+                        eq_ors.append("process_code_norm = ?")
+                        eq_params.append(fp)
+                        eq_ors.append("process_code_norm LIKE ? ESCAPE '\\'")
+                        eq_params.append(f"{_like_escape(fp)}%")
+                    eq_rows = conn.execute(
+                        f"""
+                        SELECT * FROM equipment_items
+                        WHERE {' OR '.join(eq_ors)}
+                        ORDER BY process_code ASC, device_code ASC, device_name ASC
+                        LIMIT 500
+                        """,
+                        eq_params,
+                    ).fetchall()
+                    equipment_matches = [dict(r) for r in eq_rows]
 
         return bom_matches, equipment_matches
 
@@ -2647,6 +2852,10 @@ class OfflineCatalogReader:
 
             extra_dict = _parse_extra_dict(detail.get("extra_json"))
             detail["extra"] = extra_dict
+            is_act, khsx_val, doc_stat_val = _derive_record_lifecycle_info(detail, extra_dict)
+            detail["is_active"] = is_act
+            detail["khsx_status"] = khsx_val
+            detail["doc_status"] = doc_stat_val
             product_type = _extract_product_type(detail, extra_dict)
             detail["product_type"] = product_type
             detail["pkg_pallet"] = str(extra_dict.get("pkg_pallet") or "")
@@ -2691,13 +2900,19 @@ class OfflineCatalogReader:
             conn = self._connect_ro()
             tables = self._existing_tables(conn)
             att_cols = self._attachments_columns(conn)
+            cf_cols = self._canonical_files_columns(conn) if "canonical_files" in tables else set()
             has_canonical_table = "canonical_files" in tables
             has_canonical_col = "canonical_uid" in att_cols
+            has_att_ever = "ever_downloaded" in att_cols
+            has_cf_ever = "ever_downloaded" in cf_cols
 
             if has_canonical_table and has_canonical_col:
+                cf_ever_expr = "COALESCE(cf.ever_downloaded, 0)" if has_cf_ever else "1"
                 rows = conn.execute(
-                    """
-                    SELECT a.*, COALESCE(cf.canonical_relpath, '') AS canonical_relpath
+                    f"""
+                    SELECT a.*,
+                           COALESCE(cf.canonical_relpath, '') AS canonical_relpath,
+                           {cf_ever_expr} AS cf_ever_downloaded
                     FROM attachments a
                     LEFT JOIN canonical_files cf ON cf.canonical_uid = a.canonical_uid
                     WHERE a.record_uid = ?
@@ -2732,9 +2947,16 @@ class OfflineCatalogReader:
                 if not att.get("local_relpath") and eff_rel:
                     att["local_relpath"] = eff_rel
 
+                dl_stat_low = str(att.get("download_status") or "").strip().lower()
+                raw_att_ever = int(att.get("ever_downloaded") or 0) if has_att_ever else 0
+                raw_cf_ever = int(att.get("cf_ever_downloaded") or 0) if has_canonical_table and has_canonical_col and cuid else 0
+                ever_dl = bool(raw_att_ever or raw_cf_ever or dl_stat_low == "ok")
+                att["ever_downloaded"] = ever_dl
+
                 safe_path = self.resolve_safe_path(eff_rel)
                 att["abs_path"] = str(safe_path) if safe_path is not None else ""
                 att["file_exists"] = bool(safe_path is not None and safe_path.is_file())
+                att["on_disk_now"] = att["file_exists"]
                 att["shared_count"] = 1
                 results.append(att)
 
@@ -2744,6 +2966,33 @@ class OfflineCatalogReader:
                     fallback_rels.append(eff_rel)
                 elif att.get("sha256"):
                     fallback_shas.append(str(att["sha256"]))
+
+            # Prioritize downloaded files on disk and main `<Code>.pdf` drawings before `REV` / 404 entries
+            def _att_sort_key(a: Dict[str, Any]) -> Tuple[int, int, int, str, str]:
+                dl_low = str(a.get("download_status") or "").strip().lower()
+                ok_rank = 0 if (dl_low == "ok" and a.get("file_exists")) else (1 if dl_low == "ok" else 2)
+                fname_u = str(a.get("original_filename") or "").upper()
+                url_u = str(a.get("source_url") or "").upper()
+                is_rev = (
+                    1
+                    if (
+                        " REV " in fname_u
+                        or fname_u.endswith(" REV.PDF")
+                        or "CHO%20CONG%20NHAN" in url_u
+                        or "CHO CONG NHAN" in url_u
+                    )
+                    else 0
+                )
+                ext_rank = 0 if str(a.get("file_ext") or "").lower() == ".pdf" else 1
+                return (
+                    ok_rank,
+                    is_rev,
+                    ext_rank,
+                    str(a.get("original_filename") or "").lower(),
+                    str(a.get("att_uid") or ""),
+                )
+
+            results.sort(key=_att_sort_key)
 
             # Fast indexed shared_count ONLY on this record's attachments (never full-table GROUP BY)
             cuid_rec_sets: Dict[str, set[str]] = {}
@@ -3040,6 +3289,35 @@ class OfflineCatalogReader:
             if conn is not None:
                 conn.close()
 
+    def get_downloaded_files_ledger(self) -> List[Dict[str, Any]]:
+        """Return persistent downloaded-files ledger with live on_disk_now and alt_files_dir resolution."""
+        if not self.db_path.is_file():
+            return []
+        try:
+            rows = _exporter_get_downloaded_files_ledger(self.read_dir)
+        except (sqlite3.Error, OSError):
+            return []
+
+        for row in rows:
+            rel = str(row.get("relative_path") or "")
+            if not row.get("on_disk_now") and self.alt_files_dir is not None and rel:
+                alt_p = self.resolve_safe_path(rel)
+                if alt_p is not None and alt_p.is_file():
+                    row["resolved_abs_path"] = str(alt_p)
+                    row["available_offline"] = True
+                else:
+                    row["resolved_abs_path"] = ""
+                    row["available_offline"] = False
+            else:
+                primary_p = self._resolve_under_base(self.read_dir, rel) if rel else None
+                row["resolved_abs_path"] = str(primary_p) if (row.get("on_disk_now") and primary_p) else ""
+                row["available_offline"] = bool(row.get("on_disk_now"))
+        return rows
+
+    def export_downloaded_files_ledger(self, out_csv_path: Optional[Union[str, Path]] = None) -> Path:
+        """Export downloaded_files_ledger.csv cleanly offline."""
+        return _exporter_export_downloaded_files_ledger(self.read_dir, out_csv_path=out_csv_path)
+
     def get_cross_links(
         self,
         record_uid: str,
@@ -3295,6 +3573,8 @@ class OfflineCatalogReader:
                             "canonical_uid": str(matched_att.get("canonical_uid") or "") if matched_att else "",
                             "canonical_relpath": str(matched_att.get("canonical_relpath") or "") if matched_att else "",
                             "shared_count": int(matched_att.get("shared_count") or 1) if matched_att else 1,
+                            "ever_downloaded": bool(matched_att.get("ever_downloaded")) if matched_att else False,
+                            "on_disk_now": bool(matched_att.get("file_exists")) if matched_att else False,
                         }
                     )
 
@@ -3323,11 +3603,27 @@ class OfflineCatalogReader:
                     "canonical_uid": str(att.get("canonical_uid") or ""),
                     "canonical_relpath": str(att.get("canonical_relpath") or ""),
                     "shared_count": int(att.get("shared_count") or 1),
+                    "ever_downloaded": bool(att.get("ever_downloaded")),
+                    "on_disk_now": bool(att.get("file_exists")),
                 }
             )
 
+        set_type_folded = fold_vietnamese_text(str(extra.get("set_type") or detail.get("set_type") or ""))
+        cat_notes: Dict[int, str] = {}
+        if not buckets[7] and ("2 diem" in set_type_folded or "3 diem" in set_type_folded):
+            cat_notes[7] = "Bộ 2/3 điểm — xem nhóm 10"
+        elif not any(it.get("file_exists") for it in buckets[7]):
+            fb_hints = self._find_appearance_drawing_fallbacks(detail, extra, buckets[7])
+            if fb_hints:
+                buckets[7].extend(fb_hints)
+
         categories_14 = [
-            {"index": idx + 1, "name": cat_name, "items": buckets[idx]}
+            {
+                "index": idx + 1,
+                "name": cat_name,
+                "items": buckets[idx],
+                "note": cat_notes.get(idx, ""),
+            }
             for idx, cat_name in enumerate(PART1_14_CATEGORIES)
         ]
 
@@ -3339,6 +3635,164 @@ class OfflineCatalogReader:
             "cross_links": cross_links,
             "smart_links": smart_links,
         }
+
+    def _find_appearance_drawing_fallbacks(
+        self,
+        detail: Dict[str, Any],
+        extra: Dict[str, Any],
+        existing_slot7: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Find non-mutating appearance drawing hints from sibling `K-...` codes, sibling motor series, or Part 3."""
+        if not self.db_path.is_file():
+            return []
+
+        hints: List[Dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        record_uid = str(detail.get("record_uid") or "")
+        item_code = str(detail.get("item_code") or "").strip()
+        set_type_f = fold_vietnamese_text(str(extra.get("set_type") or detail.get("set_type") or ""))
+
+        k_codes: List[str] = []
+        for it in existing_slot7:
+            for field_v in (it.get("doc_label"), it.get("title"), it.get("source_url")):
+                for m_k in _K_DRAWING_CODE_RE.finditer(unquote(str(field_v or ""))):
+                    kc = m_k.group(1).upper()
+                    if kc not in k_codes:
+                        k_codes.append(kc)
+
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = self._connect_ro()
+            tables = self._existing_tables(conn)
+            att_cols = self._attachments_columns(conn)
+            use_canon = "canonical_files" in tables and "canonical_uid" in att_cols
+            rel_expr = (
+                "COALESCE(NULLIF(a.local_relpath, ''), cf.canonical_relpath, '')"
+                if use_canon
+                else "COALESCE(a.local_relpath, '')"
+            )
+            join_cf = "LEFT JOIN canonical_files cf ON cf.canonical_uid = a.canonical_uid" if use_canon else ""
+
+            def _push_hint(row_d: Dict[str, Any], badge_txt: str, label_txt: str) -> None:
+                rel_p = str(row_d.get("eff_rel") or "").strip()
+                safe_p = self.resolve_safe_path(rel_p)
+                if safe_p is None or not safe_p.is_file():
+                    return
+                abs_s = str(safe_p)
+                if abs_s.lower() in seen_paths:
+                    return
+                seen_paths.add(abs_s.lower())
+                hints.append(
+                    {
+                        "doc_label": label_txt,
+                        "title": str(row_d.get("original_filename") or safe_p.name),
+                        "source_url": str(row_d.get("source_url") or ""),
+                        "att_uid": str(row_d.get("att_uid") or ""),
+                        "abs_path": abs_s,
+                        "local_relpath": rel_p,
+                        "file_exists": True,
+                        "file_ext": safe_p.suffix.lower(),
+                        "download_status": "ok",
+                        "http_status": 200,
+                        "file_size": row_d.get("file_size"),
+                        "canonical_uid": str(row_d.get("canonical_uid") or ""),
+                        "canonical_relpath": rel_p,
+                        "shared_count": 1,
+                        "ever_downloaded": True,
+                        "on_disk_now": True,
+                        "is_fallback_hint": True,
+                        "fallback_badge": badge_txt,
+                    }
+                )
+
+            # 1. Exact same `K-...` drawing code already downloaded on a sibling motor (`10/11` 404 cases)
+            for kc in k_codes[:4]:
+                pat_k = f"%{_like_escape(kc)}%"
+                k_rows = conn.execute(
+                    f"""
+                    SELECT a.*, r.item_code AS owner_item_code, {rel_expr} AS eff_rel
+                    FROM attachments a
+                    {join_cf}
+                    JOIN catalog_records r ON r.record_uid = a.record_uid
+                    WHERE a.download_status = 'ok'
+                      AND a.record_uid != ?
+                      AND (
+                          UPPER(COALESCE(a.original_filename, '')) LIKE ? ESCAPE '\\'
+                          OR UPPER(COALESCE(a.local_relpath, '')) LIKE ? ESCAPE '\\'
+                      )
+                    ORDER BY CASE WHEN LOWER({rel_expr}) LIKE '%banvengoaiquan/%' THEN 0 ELSE 1 END ASC
+                    LIMIT 3
+                    """,
+                    (record_uid, pat_k, pat_k),
+                ).fetchall()
+                for kr in k_rows:
+                    kd = dict(kr)
+                    owner_m = str(kd.get("owner_item_code") or "")
+                    _push_hint(
+                        kd,
+                        f"[🔗 Cùng mã {kc} từ {owner_m}]" if owner_m else f"[🔗 Cùng mã {kc}]",
+                        kc,
+                    )
+                    if len(hints) >= 3:
+                        return hints
+
+            # 2. For `4 điểm` motors with blank appearance drawing cell: check Part 3 shared motor passcode & sibling series
+            if "4 diem" in set_type_f and item_code:
+                cores = _extract_core_codes(item_code)
+                if cores and "cross_links" in tables:
+                    ph_c = ",".join("?" for _ in cores)
+                    p3_rows = conn.execute(
+                        f"""
+                        SELECT a.*, r.doc_no AS p3_doc, {rel_expr} AS eff_rel
+                        FROM cross_links cl
+                        JOIN catalog_records r ON r.record_uid = cl.record_uid
+                        JOIN attachments a ON a.record_uid = r.record_uid
+                        {join_cf}
+                        WHERE cl.subsystem_code = 'part3_banve'
+                          AND cl.link_key_norm IN ({ph_c})
+                          AND COALESCE(r.is_active, 1) = 1
+                          AND a.download_status = 'ok'
+                        LIMIT 3
+                        """,
+                        cores,
+                    ).fetchall()
+                    for pr in p3_rows:
+                        pd = dict(pr)
+                        _push_hint(pd, "[🔗 Bản vẽ chung từ Phần 3]", str(pd.get("p3_doc") or "Phần 3"))
+                        if len(hints) >= 3:
+                            return hints
+
+                norm_item = re.sub(r"[^A-Z0-9]+", "", normalize_link_key(_MTR_COPY_SUFFIX_RE.sub("", item_code)))
+                series_base = re.sub(r"[A-Z]$", "", norm_item)
+                if len(series_base) >= 9 and any(c.isdigit() for c in series_base[-5:]):
+                    sib_rows = conn.execute(
+                        f"""
+                        SELECT a.*, r.item_code AS sib_code, {rel_expr} AS eff_rel
+                        FROM catalog_records r
+                        JOIN attachments a ON a.record_uid = r.record_uid
+                        {join_cf}
+                        WHERE r.subsystem_code = 'part1_bo234'
+                          AND r.record_uid != ?
+                          AND REPLACE(REPLACE(UPPER(COALESCE(r.item_code, '')), '-', ''), ' ', '') LIKE ? ESCAPE '\\'
+                          AND a.download_status = 'ok'
+                          AND LOWER({rel_expr}) LIKE '%banvengoaiquan/%'
+                        ORDER BY COALESCE(r.khsx_status, '') = 'Có' DESC, r.item_code ASC
+                        LIMIT 2
+                        """,
+                        (record_uid, f"{_like_escape(series_base)}%"),
+                    ).fetchall()
+                    for sr in sib_rows:
+                        sd = dict(sr)
+                        sib_c = str(sd.get("sib_code") or "cùng seri")
+                        _push_hint(sd, f"[🔗 Tham khảo mã cùng seri {sib_c}]", sib_c)
+                        if len(hints) >= 3:
+                            return hints
+            return hints
+        except (sqlite3.Error, OSError):
+            return hints
+        finally:
+            if conn is not None:
+                conn.close()
 
     def get_reconciliation_summary(self) -> Dict[str, Any]:
         """Return subsystem overview across Parts 1..10, crawl_runs history, and live attachment breakdown."""
@@ -3459,14 +3913,20 @@ class OfflineCatalogReader:
                     "SELECT subsystem_code, download_status, local_relpath FROM attachments"
                 ).fetchall()
             breakdown = summary["attachment_breakdown"]
+            rel_exists_cache: Dict[str, bool] = {}
             for ar in att_rows:
                 sub_code = str(ar["subsystem_code"] or "")
                 sub_entry = sub_by_code.get(sub_code)
                 breakdown["total"] += 1
                 dl_status = str(ar["download_status"] or "").lower()
                 if dl_status == "ok":
-                    safe_p = self.resolve_safe_path(ar["local_relpath"])
-                    if safe_p is not None and safe_p.is_file():
+                    rel_key = str(ar["local_relpath"] or "")
+                    exists_flag = rel_exists_cache.get(rel_key)
+                    if exists_flag is None:
+                        safe_p = self.resolve_safe_path(rel_key)
+                        exists_flag = bool(safe_p is not None and safe_p.is_file())
+                        rel_exists_cache[rel_key] = exists_flag
+                    if exists_flag:
                         breakdown["ok"] += 1
                         if sub_entry is not None:
                             sub_entry["attachment_ok_count"] += 1
@@ -3620,7 +4080,10 @@ class OfflineLookupApp(ctk.CTk):
 
         self.config_path = config_path
         self.app_config: AppConfig = load_config(self.config_path)
-        self.reader = OfflineCatalogReader(self.app_config.read_dir)
+        self._alt_files_dir: Optional[Path] = None
+        self.reader = OfflineCatalogReader(self.app_config.read_dir, alt_files_dir=self._alt_files_dir)
+        self._selected_redownload_uids: set[str] = set()
+        self._active_ledger_dlg: Optional[ctk.CTkToplevel] = None
 
         self._search_after_id: Optional[str] = None
         self._all_search_after_id: Optional[str] = None
@@ -3665,6 +4128,10 @@ class OfflineLookupApp(ctk.CTk):
         self._bom_by_uid: Dict[str, Dict[str, Any]] = {}
         self._current_equip: List[Dict[str, Any]] = []
         self._equip_by_uid: Dict[str, Dict[str, Any]] = {}
+        self._all_page_index: int = 0
+        self._all_page_size: int = 5000
+        self._all_has_more: bool = False
+        self._repair_running: bool = False
 
         self.title("Tra cứu Tài liệu Chỉ thị Sản xuất (Offline) — Parts 1–10")
         self.geometry("1480x920")
@@ -3802,20 +4269,75 @@ class OfflineLookupApp(ctk.CTk):
         )
         self.status_badge.grid(row=0, column=7, padx=(0, 10), pady=(8, 4))
 
-        # Incremental update row
+        # Incremental / Selective / Force Update + Ledger + Alt PDF Dir row
         update_bar = ctk.CTkFrame(top_frame, fg_color="transparent")
         update_bar.grid(row=1, column=0, columnspan=8, sticky="ew", padx=10, pady=(0, 8))
-        update_bar.grid_columnconfigure(0, weight=1)
+        update_bar.grid_columnconfigure(1, weight=1)
 
         self.incremental_var = tk.BooleanVar(value=True)
+        self._update_file_mode_options: List[Tuple[str, str]] = [
+            ("new_only", "Chỉ tải tệp MỚI & cập nhật tình trạng (Bỏ qua tệp đã tải/di chuyển)"),
+            ("selective", "Tải bù theo danh sách chọn lọc"),
+            ("force_all", "Tải lại toàn bộ tệp (--force-redownload-all)"),
+        ]
+        self._update_file_label_to_code: Dict[str, str] = {
+            lbl: code for code, lbl in self._update_file_mode_options
+        }
+        self._update_file_code_to_label: Dict[str, str] = {
+            code: lbl for code, lbl in self._update_file_mode_options
+        }
+        self.update_file_mode_var = tk.StringVar(value=self._update_file_mode_options[0][1])
+
+        def _on_mode_menu_change(chosen_lbl: str) -> None:
+            mode_code = self._update_file_label_to_code.get(chosen_lbl, "new_only")
+            self.incremental_var.set(mode_code != "force_all")
+
+        def _on_inc_checkbox_toggle() -> None:
+            if self.incremental_var.get():
+                if self._selected_update_file_mode() == "force_all":
+                    self.update_file_mode_var.set(self._update_file_code_to_label["new_only"])
+            else:
+                self.update_file_mode_var.set(self._update_file_code_to_label["force_all"])
+
         self.incremental_checkbox = ctk.CTkCheckBox(
             update_bar,
-            text="Chỉ cập nhật dữ liệu & các tệp có thay đổi (tệp đã có và không đổi thì không tải lại)",
+            text="Chỉ tải mới/cập nhật tình trạng",
             variable=self.incremental_var,
+            command=_on_inc_checkbox_toggle,
             text_color=PALETTE["text"],
-            font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
+            width=215,
         )
-        self.incremental_checkbox.grid(row=0, column=0, sticky="w")
+        self.incremental_checkbox.grid(row=0, column=0, sticky="w", padx=(0, 6))
+
+        self.update_file_mode_menu = ctk.CTkOptionMenu(
+            update_bar,
+            variable=self.update_file_mode_var,
+            values=[lbl for _, lbl in self._update_file_mode_options],
+            command=_on_mode_menu_change,
+            width=390,
+        )
+        self.update_file_mode_menu.grid(row=0, column=1, sticky="w", padx=(0, 8))
+
+        self.alt_dir_btn = ctk.CTkButton(
+            update_bar,
+            text="📂 PDF dự phòng...",
+            width=130,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=self._browse_alt_files_dir,
+        )
+        self.alt_dir_btn.grid(row=0, column=2, padx=(0, 6), sticky="e")
+
+        self.ledger_btn = ctk.CTkButton(
+            update_bar,
+            text="📋 Danh sách tệp đã tải",
+            width=165,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            command=self._open_downloaded_files_ledger_dialog,
+        )
+        self.ledger_btn.grid(row=0, column=3, padx=(0, 6), sticky="e")
 
         self._update_target_options: List[Tuple[str, str]] = [
             ("part1", "Phần 1 (2.3.4 + BOM + Thiết bị)"),
@@ -3830,21 +4352,31 @@ class OfflineLookupApp(ctk.CTk):
             update_bar,
             variable=self.update_target_var,
             values=[label for _, label in self._update_target_options],
-            width=235,
+            width=215,
         )
-        self.update_target_menu.grid(row=0, column=1, padx=(10, 8), sticky="e")
+        self.update_target_menu.grid(row=0, column=4, padx=(0, 8), sticky="e")
+
+        self.repair_vault_btn = ctk.CTkButton(
+            update_bar,
+            text="🛠 Chuẩn hóa DB",
+            width=128,
+            fg_color="#b45309",
+            hover_color="#92400e",
+            command=self._open_vault_repair_dialog,
+        )
+        self.repair_vault_btn.grid(row=0, column=5, padx=(0, 6), sticky="e")
 
         self.update_data_btn = ctk.CTkButton(
             update_bar,
             text="Cập nhật dữ liệu",
-            width=145,
+            width=135,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
             command=self._open_update_dialog,
         )
-        self.update_data_btn.grid(row=0, column=2, sticky="e")
+        self.update_data_btn.grid(row=0, column=6, sticky="e")
 
-        # 2. Missing-DB Banner
+        # 2. Missing-DB / Vault-Repair Banner
         self.banner_frame = ctk.CTkFrame(
             self, fg_color="#3b2614", border_color=PALETTE["warning"], border_width=1, corner_radius=8
         )
@@ -3857,6 +4389,16 @@ class OfflineLookupApp(ctk.CTk):
             justify="left",
         )
         self.banner_label.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        self.banner_repair_btn = ctk.CTkButton(
+            self.banner_frame,
+            text="🛠 Sửa ngay (100% Offline)",
+            width=185,
+            height=28,
+            fg_color="#d97706",
+            hover_color="#b45309",
+            font=("Segoe UI", 11, "bold"),
+            command=self._open_vault_repair_dialog,
+        )
         self.banner_frame.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
         self.banner_frame.grid_remove()
 
@@ -4155,14 +4697,14 @@ class OfflineLookupApp(ctk.CTk):
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(3, weight=1)
 
-        # Row 0: Compact single-row quick search
+        # Row 0: Compact quick search + lifecycle filters
         qbar = ctk.CTkFrame(parent, fg_color=PALETTE["sidebar"], corner_radius=8)
         qbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         qbar.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
             qbar, text="Mã số bộ tiêu chuẩn cần tra:", text_color=PALETTE["muted"], font=("Segoe UI", 12, "bold")
-        ).grid(row=0, column=0, padx=(10, 6), pady=7, sticky="w")
+        ).grid(row=0, column=0, padx=(10, 6), pady=(7, 4), sticky="w")
 
         self.search_var = tk.StringVar(value=self.app_config.last_search_query)
         self.search_entry = ctk.CTkEntry(
@@ -4172,33 +4714,13 @@ class OfflineLookupApp(ctk.CTk):
             fg_color=PALETTE["card"],
             border_color=PALETTE["border"],
         )
-        self.search_entry.grid(row=0, column=1, padx=(0, 8), pady=7, sticky="ew")
+        self.search_entry.grid(row=0, column=1, padx=(0, 8), pady=(7, 4), sticky="ew")
         self.search_entry.bind("<KeyRelease>", self._on_search_key_release)
         self.search_entry.bind("<Return>", lambda _e: self._run_search_now(persist_query=True))
 
-        self.p1_file_ext_var = tk.StringVar(value="Loại file: Tất cả")
-        self.p1_file_ext_menu = ctk.CTkOptionMenu(
-            qbar,
-            variable=self.p1_file_ext_var,
-            values=["Loại file: Tất cả"],
-            width=135,
-            command=lambda _v: self._run_search_now(),
-        )
-        self.p1_file_ext_menu.grid(row=0, column=2, padx=(0, 6), pady=7)
-
-        self.p1_file_status_var = tk.StringVar(value="Trạng thái tệp: Tất cả")
-        self.p1_file_status_menu = ctk.CTkOptionMenu(
-            qbar,
-            variable=self.p1_file_status_var,
-            values=["Trạng thái tệp: Tất cả", "Đã tải OK", "Chưa tải / Lỗi"],
-            width=158,
-            command=lambda _v: self._run_search_now(),
-        )
-        self.p1_file_status_menu.grid(row=0, column=3, padx=(0, 6), pady=7)
-
         ctk.CTkButton(
             qbar, text="Tìm kiếm", width=84, command=lambda: self._run_search_now(persist_query=True)
-        ).grid(row=0, column=4, padx=(0, 6), pady=7)
+        ).grid(row=0, column=2, padx=(0, 6), pady=(7, 4))
 
         ctk.CTkButton(
             qbar,
@@ -4207,7 +4729,7 @@ class OfflineLookupApp(ctk.CTk):
             fg_color=PALETTE["card_alt"],
             hover_color=PALETTE["border"],
             command=self._clear_filters,
-        ).grid(row=0, column=5, padx=(0, 6), pady=7)
+        ).grid(row=0, column=3, padx=(0, 6), pady=(7, 4))
 
         self.p1_adv_toggle_btn = ctk.CTkButton(
             qbar,
@@ -4217,7 +4739,7 @@ class OfflineLookupApp(ctk.CTk):
             hover_color=PALETTE["border"],
             command=self._toggle_p1_advanced_filters,
         )
-        self.p1_adv_toggle_btn.grid(row=0, column=6, padx=(0, 6), pady=7)
+        self.p1_adv_toggle_btn.grid(row=0, column=4, padx=(0, 6), pady=(7, 4))
 
         self.export_btn = ctk.CTkButton(
             qbar,
@@ -4227,7 +4749,54 @@ class OfflineLookupApp(ctk.CTk):
             hover_color="#178250",
             command=self._export_filtered_clicked,
         )
-        self.export_btn.grid(row=0, column=7, padx=(0, 10), pady=7)
+        self.export_btn.grid(row=0, column=5, padx=(0, 10), pady=(7, 4))
+
+        qbar_filters = ctk.CTkFrame(qbar, fg_color="transparent")
+        qbar_filters.grid(row=1, column=0, columnspan=6, sticky="ew", padx=10, pady=(0, 6))
+
+        self.p1_file_ext_var = tk.StringVar(value="Loại file: Tất cả")
+        self.p1_file_ext_menu = ctk.CTkOptionMenu(
+            qbar_filters,
+            variable=self.p1_file_ext_var,
+            values=["Loại file: Tất cả"],
+            width=135,
+            height=26,
+            command=lambda _v: self._run_search_now(),
+        )
+        self.p1_file_ext_menu.pack(side="left", padx=(0, 6))
+
+        self.p1_file_status_var = tk.StringVar(value="Trạng thái tệp: Tất cả")
+        self.p1_file_status_menu = ctk.CTkOptionMenu(
+            qbar_filters,
+            variable=self.p1_file_status_var,
+            values=["Trạng thái tệp: Tất cả", "Đã tải OK", "Chưa tải / Lỗi"],
+            width=158,
+            height=26,
+            command=lambda _v: self._run_search_now(),
+        )
+        self.p1_file_status_menu.pack(side="left", padx=(0, 6))
+
+        self.p1_usage_status_var = tk.StringVar(value="Tình trạng: Tất cả")
+        self.p1_usage_status_menu = ctk.CTkOptionMenu(
+            qbar_filters,
+            variable=self.p1_usage_status_var,
+            values=["Tình trạng: Tất cả", "Đang sử dụng", "Đã hủy", "Không còn sử dụng"],
+            width=165,
+            height=26,
+            command=lambda _v: self._run_search_now(),
+        )
+        self.p1_usage_status_menu.pack(side="left", padx=(0, 6))
+
+        self.p1_khsx_var = tk.StringVar(value="KHSX: Tất cả")
+        self.p1_khsx_menu = ctk.CTkOptionMenu(
+            qbar_filters,
+            variable=self.p1_khsx_var,
+            values=["KHSX: Tất cả", "Có", "Không"],
+            width=120,
+            height=26,
+            command=lambda _v: self._run_search_now(),
+        )
+        self.p1_khsx_menu.pack(side="left", padx=(0, 6))
 
         # Row 1: Compact 1-line Active Filter Chips bar (hidden when empty)
         self.p1_chips_frame = ctk.CTkFrame(parent, fg_color=PALETTE["sidebar"], corner_radius=6, height=32)
@@ -4348,6 +4917,7 @@ class OfflineLookupApp(ctk.CTk):
             "set_type",
             "department",
             "status",
+            "doc_status",
             "customer",
             "att_count",
         )
@@ -4361,14 +4931,15 @@ class OfflineLookupApp(ctk.CTk):
         )
         p1_headings = {
             "stt": ("STT", 45, "center"),
-            "item_code": ("Mã số bộ tiêu chuẩn", 150, "w"),
-            "product_type": ("Chủng loại", 105, "w"),
-            "pkg_pallet": ("PKG Palet", 95, "w"),
-            "pkg_carton": ("PKG Carton", 95, "w"),
-            "set_type": ("Phân loại bộ", 95, "w"),
-            "department": ("Line/Phòng", 95, "w"),
-            "status": ("KHSX", 65, "center"),
-            "customer": ("Khách hàng", 160, "w"),
+            "item_code": ("Mã số bộ tiêu chuẩn", 145, "w"),
+            "product_type": ("Chủng loại", 100, "w"),
+            "pkg_pallet": ("PKG Palet", 90, "w"),
+            "pkg_carton": ("PKG Carton", 90, "w"),
+            "set_type": ("Phân loại bộ", 90, "w"),
+            "department": ("Line/Phòng", 90, "w"),
+            "status": ("KHSX", 60, "center"),
+            "doc_status": ("Tình trạng", 115, "center"),
+            "customer": ("Khách hàng", 150, "w"),
             "att_count": ("Tệp OK/Tổng", 85, "center"),
         }
         for col, (text, width, anchor) in p1_headings.items():
@@ -4455,6 +5026,18 @@ class OfflineLookupApp(ctk.CTk):
                 )
                 val_lbl.pack(side="left", padx=(0, 6), pady=4)
                 self._spec_value_labels[spec_name] = val_lbl
+
+        self.p1_doc_status_badge = ctk.CTkLabel(
+            spec_bar,
+            text="-",
+            fg_color=PALETTE["card_alt"],
+            text_color=PALETTE["text"],
+            corner_radius=5,
+            padx=8,
+            pady=2,
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.p1_doc_status_badge.pack(side="right", padx=(4, 6), pady=4)
 
         ctk.CTkButton(
             spec_bar,
@@ -5212,10 +5795,20 @@ class OfflineLookupApp(ctk.CTk):
             ctrl_row,
             variable=self.all_file_ext_var,
             values=["Loại file: Tất cả"],
-            width=130,
+            width=120,
             command=lambda _v: self._run_all_search_now(),
         )
         self.all_file_ext_menu.pack(side="left", padx=(0, 6))
+
+        self.all_usage_status_var = tk.StringVar(value="Tình trạng: Tất cả")
+        self.all_usage_status_menu = ctk.CTkOptionMenu(
+            ctrl_row,
+            variable=self.all_usage_status_var,
+            values=["Tình trạng: Tất cả", "Đang sử dụng", "Đã hủy", "Không còn sử dụng"],
+            width=155,
+            command=lambda _v: self._run_all_search_now(),
+        )
+        self.all_usage_status_menu.pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(ctrl_row, text="Tìm kiếm", width=80, command=self._run_all_search_now).pack(
             side="left", padx=(0, 6)
@@ -5247,7 +5840,33 @@ class OfflineLookupApp(ctk.CTk):
         )
         self.all_result_count_label.pack(side="left")
 
-        all_cols = ("subsystem", "item_code", "manage_no", "doc_no", "title", "department", "status", "att_count")
+        self.all_next_page_btn = ctk.CTkButton(
+            lhdr,
+            text="Trang sau ▶",
+            width=92,
+            height=22,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            font=("Segoe UI", 10, "bold"),
+            state="disabled",
+            command=self._next_all_page,
+        )
+        self.all_next_page_btn.pack(side="right", padx=(4, 0))
+
+        self.all_prev_page_btn = ctk.CTkButton(
+            lhdr,
+            text="◀ Trang trước",
+            width=96,
+            height=22,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            font=("Segoe UI", 10, "bold"),
+            state="disabled",
+            command=self._prev_all_page,
+        )
+        self.all_prev_page_btn.pack(side="right")
+
+        all_cols = ("subsystem", "item_code", "manage_no", "doc_no", "title", "department", "status", "doc_status", "att_count")
         self.all_records_tree = ttk.Treeview(
             left_panel,
             columns=all_cols,
@@ -5256,13 +5875,14 @@ class OfflineLookupApp(ctk.CTk):
             style="Offline.Treeview",
         )
         for col, text, width in (
-            ("subsystem", "Phân hệ", 135),
-            ("item_code", "Mã LK", 100),
-            ("manage_no", "Mã QL", 95),
-            ("doc_no", "Mã tài liệu", 110),
-            ("title", "Tên / Nội dung", 210),
-            ("department", "Phòng ban", 95),
-            ("status", "Trạng thái", 90),
+            ("subsystem", "Phân hệ", 130),
+            ("item_code", "Mã LK", 95),
+            ("manage_no", "Mã QL", 90),
+            ("doc_no", "Mã tài liệu", 105),
+            ("title", "Tên / Nội dung", 190),
+            ("department", "Phòng ban", 90),
+            ("status", "Trạng thái", 80),
+            ("doc_status", "Tình trạng", 110),
             ("att_count", "Tệp", 55),
         ):
             self.all_records_tree.heading(col, text=text)
@@ -5452,15 +6072,39 @@ class OfflineLookupApp(ctk.CTk):
         parent.grid_rowconfigure(1, weight=2)
         parent.grid_rowconfigure(3, weight=1)
 
+        recon_hdr = ctk.CTkFrame(parent, fg_color="transparent")
+        recon_hdr.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        recon_hdr.grid_columnconfigure(0, weight=1)
+
         self.recon_summary_label = ctk.CTkLabel(
-            parent,
+            recon_hdr,
             text="Chưa có dữ liệu đối chiếu.",
             text_color=PALETTE["text"],
             font=("Segoe UI", 13, "bold"),
             justify="left",
             anchor="w",
         )
-        self.recon_summary_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        self.recon_summary_label.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+
+        self.recon_repair_btn = ctk.CTkButton(
+            recon_hdr,
+            text="🛠 Chuẩn hóa & Sửa lỗi DB (Offline)",
+            width=225,
+            fg_color="#b45309",
+            hover_color="#92400e",
+            command=self._open_vault_repair_dialog,
+        )
+        self.recon_repair_btn.grid(row=0, column=1, padx=(0, 8), sticky="e")
+
+        self.recon_ledger_btn = ctk.CTkButton(
+            recon_hdr,
+            text="📋 Danh sách tệp đã tải",
+            width=175,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            command=self._open_downloaded_files_ledger_dialog,
+        )
+        self.recon_ledger_btn.grid(row=0, column=2, sticky="e")
 
         sub_frame = ctk.CTkFrame(parent, fg_color=PALETTE["card"], corner_radius=8)
         sub_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 8))
@@ -5562,6 +6206,12 @@ class OfflineLookupApp(ctk.CTk):
             else:
                 self._update_breadcrumb_and_history_buttons()
         else:
+            self._all_page_index = 0
+            if nav_key == "part3_banve" and hasattr(self, "all_usage_status_var"):
+                if target_record_uid:
+                    self.all_usage_status_var.set("Tình trạng: Tất cả")
+                elif self.all_usage_status_var.get() == "Tình trạng: Tất cả":
+                    self.all_usage_status_var.set("Đang sử dụng")
             label_title = (
                 "Tất cả Phân hệ (01–10)"
                 if nav_key == "ALL"
@@ -5574,6 +6224,113 @@ class OfflineLookupApp(ctk.CTk):
             else:
                 self._update_breadcrumb_and_history_buttons()
             self._refresh_other_parts_options_and_search(select_uid=target_record_uid)
+
+    def _open_vault_repair_dialog(self) -> None:
+        """Run 100% Offline SQLite + Raw-HTML Vault Repair in-process (zero PowerShell/CMD)."""
+        if self._repair_running:
+            messagebox.showinfo("Đang xử lý", "Tiến trình chuẩn hóa kho dữ liệu đang chạy.")
+            return
+        if self._crawler_running:
+            messagebox.showwarning("Đang tải dữ liệu", "Vui lòng đợi tiến trình cập nhật dữ liệu hoàn tất trước.")
+            return
+
+        target_dir = Path(self.app_config.read_dir)
+        db_file = get_catalog_db_path(target_dir)
+        if not db_file.is_file():
+            messagebox.showerror("Chưa có dữ liệu", f"Không tìm thấy catalog_index.sqlite tại:\n{target_dir}")
+            return
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("🛠 Chuẩn hóa & Kiểm toán Kho dữ liệu Offline (0 PowerShell)")
+        dlg.geometry("760x560")
+        dlg.configure(fg_color=PALETTE["bg"])
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.grid_columnconfigure(0, weight=1)
+        dlg.grid_rowconfigure(2, weight=1)
+
+        title_lbl = ctk.CTkLabel(
+            dlg,
+            text="Đang chuẩn hóa cơ sở dữ liệu Offline (tự động sao lưu trước khi sửa, bảo toàn 100% file đã tải)...",
+            text_color=PALETTE["text"],
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
+            justify="left",
+        )
+        title_lbl.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+
+        pbar = ctk.CTkProgressBar(dlg)
+        pbar.set(0.02)
+        pbar.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        log_box = ctk.CTkTextbox(
+            dlg,
+            fg_color=PALETTE["card"],
+            text_color=PALETTE["text"],
+            font=("Consolas", 11),
+            wrap="word",
+        )
+        log_box.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 10))
+
+        close_btn = ctk.CTkButton(
+            dlg,
+            text="Đóng & Tải lại giao diện",
+            width=190,
+            state="disabled",
+            command=dlg.destroy,
+        )
+        close_btn.grid(row=3, column=0, pady=(0, 12))
+
+        def _append_msg(msg: str, frac: float) -> None:
+            if self._is_closing or not dlg.winfo_exists():
+                return
+            pbar.set(max(0.02, min(1.0, frac)))
+            title_lbl.configure(text=msg)
+            log_box.insert("end", f"[{int(frac * 100):3d}%] {msg}\n")
+            log_box.see("end")
+
+        def _progress_cb(msg: str, frac: float) -> None:
+            if not self._is_closing:
+                self.after(0, lambda m=msg, f=frac: _append_msg(m, f))
+
+        self._repair_running = True
+
+        def _worker() -> None:
+            try:
+                rep = repair_offline_vault(
+                    storage_dir=target_dir,
+                    progress_cb=_progress_cb,
+                    export_reports=True,
+                )
+                md_text = format_repair_report_markdown(rep)
+                err_msg = ""
+            except Exception as exc:
+                rep = {}
+                md_text = ""
+                err_msg = str(exc)
+
+            def _finish() -> None:
+                self._repair_running = False
+                if not self._is_closing and dlg.winfo_exists():
+                    close_btn.configure(state="normal")
+                    if err_msg:
+                        title_lbl.configure(text=f"❌ Có lỗi xảy ra: {err_msg}", text_color=PALETTE["error"])
+                        log_box.insert("end", f"\nLỖI: {err_msg}\n")
+                    else:
+                        pbar.set(1.0)
+                        title_lbl.configure(
+                            text="✅ Đã chuẩn hóa & kiểm toán kho dữ liệu thành công!",
+                            text_color=PALETTE["success"],
+                        )
+                        log_box.insert("end", "\n" + "=" * 72 + "\n" + md_text)
+                    log_box.see("end")
+                if not err_msg and not self._is_closing:
+                    self.reload_catalog_async()
+
+            if not self._is_closing:
+                self.after(0, _finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _persist_config(self) -> None:
         self.app_config.updated_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -5591,9 +6348,50 @@ class OfflineLookupApp(ctk.CTk):
             return
         self.app_config.read_dir = str(Path(chosen))
         self.read_dir_var.set(self.app_config.read_dir)
-        self.reader = OfflineCatalogReader(self.app_config.read_dir)
+        self.reader = OfflineCatalogReader(self.app_config.read_dir, alt_files_dir=self._alt_files_dir)
         self._persist_config()
         self.reload_catalog_async()
+
+    def _set_alt_files_dir(self, path: Union[Path, str, None]) -> Optional[Path]:
+        cleaned = str(path or "").strip()
+        self._alt_files_dir = Path(cleaned) if cleaned else None
+        self.reader.set_alt_files_dir(self._alt_files_dir)
+        if hasattr(self, "alt_dir_btn"):
+            if self._alt_files_dir is not None:
+                self.alt_dir_btn.configure(text=f"📂 Dự phòng: {self._alt_files_dir.name[:14]}")
+            else:
+                self.alt_dir_btn.configure(text="📂 PDF dự phòng...")
+        return self._alt_files_dir
+
+    def _browse_alt_files_dir(self) -> Optional[Path]:
+        init_dir = (
+            str(self._alt_files_dir)
+            if self._alt_files_dir and self._alt_files_dir.exists()
+            else (self.app_config.read_dir if Path(self.app_config.read_dir).exists() else str(Path.home()))
+        )
+        chosen = filedialog.askdirectory(
+            title="Chọn thư mục chứa PDF dự phòng (khi đã di chuyển tệp khỏi shared_files)",
+            initialdir=init_dir,
+        )
+        if not chosen:
+            return None
+        res = self._set_alt_files_dir(chosen)
+        self.footer_var.set(f"Đã đặt thư mục PDF dự phòng: {chosen}")
+        self.reload_catalog_async()
+        return res
+
+    def _selected_update_file_mode(self) -> str:
+        return self._update_file_label_to_code.get(
+            self.update_file_mode_var.get(),
+            "new_only" if self.incremental_var.get() else "force_all",
+        )
+
+    def _set_update_file_mode(self, mode_code: str) -> None:
+        code = (mode_code or "new_only").strip().lower()
+        if code not in self._update_file_code_to_label:
+            code = "new_only"
+        self.update_file_mode_var.set(self._update_file_code_to_label[code])
+        self.incremental_var.set(code != "force_all")
 
     def _browse_storage_dir(self) -> None:
         chosen = filedialog.askdirectory(
@@ -5635,6 +6433,14 @@ class OfflineLookupApp(ctk.CTk):
         val = self.p1_file_status_var.get()
         return "" if val.startswith("Trạng thái tệp:") else val
 
+    def _selected_p1_usage_status(self) -> str:
+        val = self.p1_usage_status_var.get() if hasattr(self, "p1_usage_status_var") else ""
+        return "" if (not val or val.startswith("Tình trạng:")) else val
+
+    def _selected_p1_khsx_status(self) -> str:
+        val = self.p1_khsx_var.get() if hasattr(self, "p1_khsx_var") else ""
+        return "" if (not val or val.startswith("KHSX:")) else val
+
     def _refresh_p1_filter_chips(self) -> None:
         for child in self.p1_chips_frame.winfo_children():
             child.destroy()
@@ -5646,6 +6452,12 @@ class OfflineLookupApp(ctk.CTk):
         fstat_val = self._selected_p1_file_status()
         if fstat_val:
             chips.append(("Trạng thái tệp", fstat_val, lambda: self._clear_single_p1_chip("file_status")))
+        usage_val = self._selected_p1_usage_status()
+        if usage_val:
+            chips.append(("Tình trạng", usage_val, lambda: self._clear_single_p1_chip("usage_status")))
+        khsx_val = self._selected_p1_khsx_status()
+        if khsx_val:
+            chips.append(("KHSX", khsx_val, lambda: self._clear_single_p1_chip("khsx_filter")))
         for fkey, fval in self._collect_p1_filters().items():
             lbl = _PART1_ADV_LABELS.get(fkey, fkey)
             chips.append((lbl, fval, lambda k=fkey: self._clear_single_p1_chip(k)))
@@ -5685,6 +6497,10 @@ class OfflineLookupApp(ctk.CTk):
             self.p1_file_ext_var.set("Loại file: Tất cả")
         elif chip_key == "file_status":
             self.p1_file_status_var.set("Trạng thái tệp: Tất cả")
+        elif chip_key == "usage_status" and hasattr(self, "p1_usage_status_var"):
+            self.p1_usage_status_var.set("Tình trạng: Tất cả")
+        elif chip_key == "khsx_filter" and hasattr(self, "p1_khsx_var"):
+            self.p1_khsx_var.set("KHSX: Tất cả")
         elif chip_key in self.p1_adv_vars:
             self.p1_adv_vars[chip_key].set("")
         self._run_search_now()
@@ -5699,13 +6515,15 @@ class OfflineLookupApp(ctk.CTk):
             return
         self._reload_seq += 1
         seq = self._reload_seq
-        reader = OfflineCatalogReader(self.app_config.read_dir)
+        reader = OfflineCatalogReader(self.app_config.read_dir, alt_files_dir=self._alt_files_dir)
         self.reader = reader
 
         p1_query = self.search_var.get()
         p1_filters = self._collect_p1_filters()
         p1_ext = self._selected_p1_file_ext()
         p1_fstat = self._selected_p1_file_status()
+        p1_usage = self._selected_p1_usage_status()
+        p1_khsx = self._selected_p1_khsx_status()
         self._refresh_p1_filter_chips()
 
         other_sub = self._selected_other_subsystem_code()
@@ -5713,6 +6531,11 @@ class OfflineLookupApp(ctk.CTk):
         other_filters = {k: v.get().strip() for k, v in self.other_filter_vars.items() if v.get().strip()}
         other_status = "" if self.all_status_var.get() == "Tất cả trạng thái" else self.all_status_var.get()
         other_ext = "" if self.all_file_ext_var.get().startswith("Loại file:") else self.all_file_ext_var.get()
+        other_usage = (
+            ""
+            if (not hasattr(self, "all_usage_status_var") or self.all_usage_status_var.get().startswith("Tình trạng:"))
+            else self.all_usage_status_var.get()
+        )
 
         bom_query = self.bom_search_var.get()
         equip_query = self.equip_search_var.get()
@@ -5734,6 +6557,8 @@ class OfflineLookupApp(ctk.CTk):
                     filters=p1_filters,
                     file_ext=p1_ext,
                     file_status=p1_fstat,
+                    usage_status=p1_usage,
+                    khsx_status=p1_khsx,
                 )
                 if st["ready"]
                 else []
@@ -5743,20 +6568,35 @@ class OfflineLookupApp(ctk.CTk):
                     query=other_query,
                     status=other_status,
                     subsystem_code=other_sub,
-                    limit=5000,
+                    limit=self._all_page_size,
                     filters=other_filters,
                     file_ext=other_ext,
+                    usage_status=other_usage,
+                    offset=self._all_page_index * self._all_page_size,
                 )
                 if st["ready"]
                 else []
             )
+            all_has_more = bool(reader.last_search_has_more) if st["ready"] else False
+            repair_diag = needs_offline_vault_repair(reader.read_dir) if st["ready"] else {"needs_repair": False}
             bom_rows = reader.search_bom(query=bom_query, subsystem_code="part1_bo234", limit=2000) if st["ready"] else []
             equip_rows = reader.search_equipment(query=equip_query, subsystem_code="part1_bo234", limit=2000) if st["ready"] else []
             if not self._is_closing:
                 self.after(
                     0,
                     lambda: self._apply_reload_result(
-                        seq, st, p1_exts, other_opts, other_exts, recon, records, all_records, bom_rows, equip_rows
+                        seq,
+                        st,
+                        p1_exts,
+                        other_opts,
+                        other_exts,
+                        recon,
+                        records,
+                        all_records,
+                        bom_rows,
+                        equip_rows,
+                        all_has_more=all_has_more,
+                        repair_diag=repair_diag,
                     ),
                 )
 
@@ -5774,18 +6614,31 @@ class OfflineLookupApp(ctk.CTk):
         all_records: List[Dict[str, Any]],
         bom_rows: List[Dict[str, Any]],
         equip_rows: List[Dict[str, Any]],
+        all_has_more: bool = False,
+        repair_diag: Optional[Dict[str, Any]] = None,
     ) -> None:
         if self._is_closing or seq != self._reload_seq:
             return
 
+        self._all_has_more = bool(all_has_more)
         self.reload_btn.configure(state="normal")
         if st["ready"]:
             self.status_badge.configure(
                 text=f"Sẵn sàng ({st['record_count']} bản ghi)",
                 fg_color=PALETTE["success"],
             )
-            self.banner_frame.grid_remove()
+            if repair_diag and repair_diag.get("needs_repair"):
+                reasons_txt = "; ".join(repair_diag.get("reasons") or [])
+                self.banner_label.configure(
+                    text=f"⚠ Phát hiện dữ liệu cần chuẩn hóa Offline ({reasons_txt}). Bấm '🛠 Sửa ngay' để tự động làm sạch trong vài giây (bảo toàn 100% file đã tải)."
+                )
+                self.banner_repair_btn.pack(side="right", padx=(6, 12), pady=6)
+                self.banner_frame.grid()
+            else:
+                self.banner_repair_btn.pack_forget()
+                self.banner_frame.grid_remove()
         else:
+            self.banner_repair_btn.pack_forget()
             self.status_badge.configure(text="Chưa có dữ liệu", fg_color=PALETTE["warning"])
             self.banner_label.configure(
                 text=f"Chưa tìm thấy dữ liệu tại {st['read_dir']}. Vui lòng chọn đúng thư mục dữ liệu hoặc chạy crawler tải dữ liệu.\nChi tiết: {st['message']}"
@@ -5841,6 +6694,8 @@ class OfflineLookupApp(ctk.CTk):
         filters = self._collect_p1_filters()
         file_ext = self._selected_p1_file_ext()
         file_status = self._selected_p1_file_status()
+        usage_status = self._selected_p1_usage_status()
+        khsx_status = self._selected_p1_khsx_status()
         self._refresh_p1_filter_chips()
 
         def _worker() -> None:
@@ -5851,6 +6706,8 @@ class OfflineLookupApp(ctk.CTk):
                 filters=filters,
                 file_ext=file_ext,
                 file_status=file_status,
+                usage_status=usage_status,
+                khsx_status=khsx_status,
             )
             if not self._is_closing:
                 self.after(0, lambda: self._apply_search_result(seq, records, select_uid))
@@ -5871,6 +6728,10 @@ class OfflineLookupApp(ctk.CTk):
         self.search_var.set("")
         self.p1_file_ext_var.set("Loại file: Tất cả")
         self.p1_file_status_var.set("Trạng thái tệp: Tất cả")
+        if hasattr(self, "p1_usage_status_var"):
+            self.p1_usage_status_var.set("Tình trạng: Tất cả")
+        if hasattr(self, "p1_khsx_var"):
+            self.p1_khsx_var.set("KHSX: Tất cả")
         for var in self.p1_adv_vars.values():
             var.set("")
         self._run_search_now(persist_query=True)
@@ -5937,7 +6798,8 @@ class OfflineLookupApp(ctk.CTk):
                     rec.get("pkg_carton") or "",
                     rec.get("set_type") or "",
                     rec.get("department") or "",
-                    rec.get("status") or "",
+                    rec.get("khsx_status") or rec.get("status") or "",
+                    rec.get("doc_status") or ("Đang sử dụng" if rec.get("is_active", 1) else "Không còn sử dụng"),
                     rec.get("customer") or "",
                     att_display,
                 ),
@@ -5967,6 +6829,8 @@ class OfflineLookupApp(ctk.CTk):
         self.p1_ptype_btn.configure(text="🔗 -")
         self.p1_line_btn.configure(text="🔗 -")
         self.rotor_btn.configure(text="🔗 -")
+        if hasattr(self, "p1_doc_status_badge"):
+            self.p1_doc_status_badge.configure(text="-", fg_color=PALETTE["card_alt"])
         for idx, lb in enumerate(self._cat_listboxes):
             lb.delete(0, "end")
             self._cat_box_items[idx] = []
@@ -6005,6 +6869,11 @@ class OfflineLookupApp(ctk.CTk):
         self.p1_ptype_btn.configure(text=f"🔗 {detail.get('product_type') or '-'}")
         self.p1_line_btn.configure(text=f"🔗 {detail.get('department') or '-'}")
         self.rotor_btn.configure(text=f"🔗 {specs.get('Mã số rotor') or '-'}")
+        if hasattr(self, "p1_doc_status_badge"):
+            doc_stat = str(detail.get("doc_status") or "Đang sử dụng")
+            is_act = int(detail.get("is_active", 1))
+            badge_bg = PALETTE["success"] if is_act == 1 else PALETTE["error"]
+            self.p1_doc_status_badge.configure(text=doc_stat, fg_color=badge_bg)
 
         # Populate 14 C-engine Listbox boxes inside scrollable canvas
         self._selected_grid_item = None
@@ -6014,12 +6883,18 @@ class OfflineLookupApp(ctk.CTk):
             lb.delete(0, "end")
             items = cat["items"]
             self._cat_box_items[idx] = items
-            self._cat_headers[idx].configure(text=f"{cat['index']}. {cat['name']} ({len(items)})")
+            cat_note = str(cat.get("note") or "").strip()
+            hdr_suffix = f"({len(items)} — {cat_note})" if cat_note else f"({len(items)})"
+            self._cat_headers[idx].configure(text=f"{cat['index']}. {cat['name']} {hdr_suffix}")
             for item in items:
-                if item.get("file_exists"):
-                    badge = "[OK]"
-                elif item.get("http_status") == 404:
-                    badge = "[404]"
+                if item.get("is_fallback_hint") and item.get("fallback_badge"):
+                    badge = str(item["fallback_badge"])
+                elif item.get("file_exists"):
+                    badge = "[✔ Sẵn sàng mở]"
+                elif item.get("ever_downloaded"):
+                    badge = "[📦 Đã tải (đã di chuyển tệp)]"
+                elif item.get("http_status") == 404 or str(item.get("download_status") or "").lower() in ("failed", "error"):
+                    badge = "[404 / Lỗi]"
                 elif item.get("source_url"):
                     badge = "[Chưa tải]"
                 else:
@@ -6049,9 +6924,16 @@ class OfflineLookupApp(ctk.CTk):
             uid = str(att["att_uid"])
             size_val = att.get("file_size")
             size_str = f"{int(size_val):,} B" if isinstance(size_val, int) else "-"
-            exists_str = "Có" if att.get("file_exists") else "Thiếu"
+            if att.get("file_exists"):
+                exists_str = "✔ Sẵn sàng"
+            elif att.get("ever_downloaded"):
+                exists_str = "📦 Đã di chuyển"
+            else:
+                exists_str = "Thiếu"
             base_fname = str(att.get("original_filename") or att.get("local_relpath") or uid)
             shared_cnt = int(att.get("shared_count") or 1)
+            if not att.get("file_exists") and att.get("ever_downloaded"):
+                base_fname = f"[📦 Đã tải (đã di chuyển tệp)] {base_fname}"
             fname_disp = f"{base_fname} [Dùng chung: {shared_cnt} mã]" if shared_cnt > 1 else base_fname
             self.attachments_tree.insert(
                 "",
@@ -6188,10 +7070,7 @@ class OfflineLookupApp(ctk.CTk):
             return
         abs_path = item.get("abs_path") or ""
         if not abs_path or not item.get("file_exists") or not Path(abs_path).is_file():
-            messagebox.showerror(
-                "Không tìm thấy tệp",
-                f"Tệp cục bộ chưa được tải hoặc không tồn tại trên đĩa:\n{item.get('local_relpath') or item.get('title') or '(trống)'}",
-            )
+            self._handle_missing_or_moved_file(item)
             return
         norm_path = os.path.normpath(abs_path)
         try:
@@ -6532,11 +7411,28 @@ class OfflineLookupApp(ctk.CTk):
                 self.after_cancel(self._all_search_after_id)
             except tk.TclError:
                 pass
+        self._all_page_index = 0
         self._all_search_after_id = self.after(120, self._run_all_search_now)
 
-    def _run_all_search_now(self, select_uid: Optional[str] = None) -> None:
+    def _prev_all_page(self) -> None:
+        if self._all_page_index > 0:
+            self._all_page_index -= 1
+            self._run_all_search_now(keep_page=True)
+
+    def _next_all_page(self) -> None:
+        if self._all_has_more:
+            self._all_page_index += 1
+            self._run_all_search_now(keep_page=True)
+
+    def _run_all_search_now(
+        self,
+        select_uid: Optional[str] = None,
+        keep_page: bool = False,
+    ) -> None:
         if self._is_closing:
             return
+        if not keep_page:
+            self._all_page_index = 0
         self._all_search_after_id = None
         self._all_search_seq += 1
         seq = self._all_search_seq
@@ -6545,19 +7441,29 @@ class OfflineLookupApp(ctk.CTk):
         sub_code = self._selected_other_subsystem_code()
         status_val = "" if self.all_status_var.get() == "Tất cả trạng thái" else self.all_status_var.get()
         file_ext = "" if self.all_file_ext_var.get().startswith("Loại file:") else self.all_file_ext_var.get()
+        usage_val = (
+            ""
+            if (not hasattr(self, "all_usage_status_var") or self.all_usage_status_var.get().startswith("Tình trạng:"))
+            else self.all_usage_status_var.get()
+        )
         filters = {k: v.get().strip() for k, v in self.other_filter_vars.items() if v.get().strip()}
+        page_offset = self._all_page_index * self._all_page_size
+        page_limit = self._all_page_size
 
         def _worker() -> None:
             rows = reader.search_records(
                 query=query,
                 status=status_val,
                 subsystem_code=sub_code,
-                limit=5000,
+                limit=page_limit,
                 filters=filters,
                 file_ext=file_ext,
+                usage_status=usage_val,
+                offset=page_offset,
             )
+            has_more = bool(reader.last_search_has_more)
             if not self._is_closing:
-                self.after(0, lambda: self._apply_all_search_result(seq, rows, select_uid))
+                self.after(0, lambda: self._apply_all_search_result(seq, rows, select_uid, has_more))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -6566,9 +7472,11 @@ class OfflineLookupApp(ctk.CTk):
         seq: int,
         records: List[Dict[str, Any]],
         select_uid: Optional[str] = None,
+        has_more: bool = False,
     ) -> None:
         if self._is_closing or seq != self._all_search_seq:
             return
+        self._all_has_more = bool(has_more)
         self._populate_all_records_tree(records, select_uid=select_uid)
 
     def _clear_all_filters(self) -> None:
@@ -6577,6 +7485,8 @@ class OfflineLookupApp(ctk.CTk):
             var.set("")
         self.all_status_var.set("Tất cả trạng thái")
         self.all_file_ext_var.set("Loại file: Tất cả")
+        if hasattr(self, "all_usage_status_var"):
+            self.all_usage_status_var.set("Tình trạng: Tất cả")
         self._run_all_search_now()
 
     def _populate_all_records_tree(
@@ -6605,11 +7515,24 @@ class OfflineLookupApp(ctk.CTk):
                     rec.get("title") or "",
                     rec.get("department") or "",
                     rec.get("status") or "",
+                    rec.get("doc_status") or ("Đang sử dụng" if rec.get("is_active", 1) else "Không còn sử dụng"),
                     att_display,
                 ),
                 tags=(tag,),
             )
-        self.all_result_count_label.configure(text=f"Kết quả: {len(records)} bản ghi")
+        if self._all_page_index > 0 or self._all_has_more:
+            start_n = self._all_page_index * self._all_page_size + (1 if records else 0)
+            end_n = self._all_page_index * self._all_page_size + len(records)
+            more_txt = " — còn trang tiếp" if self._all_has_more else ""
+            self.all_result_count_label.configure(
+                text=f"Kết quả: dòng {start_n:,}–{end_n:,} (Trang {self._all_page_index + 1}{more_txt})"
+            )
+        else:
+            self.all_result_count_label.configure(text=f"Kết quả: {len(records)} bản ghi")
+        if hasattr(self, "all_prev_page_btn"):
+            self.all_prev_page_btn.configure(state="normal" if self._all_page_index > 0 else "disabled")
+        if hasattr(self, "all_next_page_btn"):
+            self.all_next_page_btn.configure(state="normal" if self._all_has_more else "disabled")
         if records:
             target_uid = select_uid if (select_uid and select_uid in self._all_records_by_uid) else str(records[0]["record_uid"])
             self.all_records_tree.selection_set(target_uid)
@@ -6656,6 +7579,8 @@ class OfflineLookupApp(ctk.CTk):
             f"Tiêu đề      : {detail.get('title', '')}",
             f"Bộ phận      : {detail.get('department', '')}",
             f"Trạng thái   : {detail.get('status', '')}",
+            f"Tình trạng SD: {detail.get('doc_status', 'Đang sử dụng')} (is_active={detail.get('is_active', 1)})",
+            f"KHSX         : {detail.get('khsx_status', '')}",
             f"Ngày ban hành: {detail.get('issue_date', '')}",
             f"Cập nhật lúc : {detail.get('updated_at', '')}",
             f"URL nguồn    : {detail.get('source_url', '')}",
@@ -6682,9 +7607,16 @@ class OfflineLookupApp(ctk.CTk):
             uid = str(att["att_uid"])
             size_val = att.get("file_size")
             size_str = f"{int(size_val):,} B" if isinstance(size_val, int) else "-"
-            exists_str = "Có" if att.get("file_exists") else "Thiếu"
+            if att.get("file_exists"):
+                exists_str = "✔ Sẵn sàng"
+            elif att.get("ever_downloaded"):
+                exists_str = "📦 Đã di chuyển"
+            else:
+                exists_str = "Thiếu"
             base_fname = str(att.get("original_filename") or att.get("local_relpath") or uid)
             shared_cnt = int(att.get("shared_count") or 1)
+            if not att.get("file_exists") and att.get("ever_downloaded"):
+                base_fname = f"[📦 Đã tải (đã di chuyển tệp)] {base_fname}"
             fname_disp = f"{base_fname} [Dùng chung: {shared_cnt} mã]" if shared_cnt > 1 else base_fname
             self.all_attachments_tree.insert(
                 "",
@@ -6834,10 +7766,7 @@ class OfflineLookupApp(ctk.CTk):
             return
         abs_path = att.get("abs_path") or ""
         if not abs_path or not att.get("file_exists") or not Path(abs_path).is_file():
-            messagebox.showerror(
-                "Không tìm thấy tệp",
-                f"Tệp đính kèm không tồn tại trên đĩa hoặc đường dẫn không hợp lệ:\n{att.get('local_relpath') or '(trống)'}",
-            )
+            self._handle_missing_or_moved_file(att)
             return
         norm_path = os.path.normpath(abs_path)
         try:
@@ -6905,16 +7834,442 @@ class OfflineLookupApp(ctk.CTk):
             return
         abs_path = att.get("abs_path") or ""
         if not abs_path or not att.get("file_exists") or not Path(abs_path).is_file():
-            messagebox.showerror(
-                "Không tìm thấy tệp",
-                f"Tệp đính kèm không tồn tại trên đĩa hoặc đường dẫn không hợp lệ:\n{att.get('local_relpath') or '(trống)'}",
-            )
+            self._handle_missing_or_moved_file(att)
             return
         norm_path = os.path.normpath(abs_path)
         try:
             os.startfile(norm_path)  # type: ignore[attr-defined]
         except OSError as exc:
             messagebox.showerror("Lỗi mở tệp", f"Không thể mở tệp:\n{norm_path}\n\nChi tiết: {exc}")
+
+    def _handle_missing_or_moved_file(self, item_or_att: Dict[str, Any]) -> None:
+        """Handle missing or moved PDFs cleanly without crashing."""
+        rel_path = str(item_or_att.get("local_relpath") or item_or_att.get("canonical_relpath") or "")
+        if item_or_att.get("ever_downloaded"):
+            self._open_moved_pdf_dialog(item_or_att)
+            return
+        messagebox.showerror(
+            "Không tìm thấy tệp",
+            f"Tệp cục bộ chưa được tải hoặc không tồn tại trên đĩa:\n"
+            f"{rel_path or item_or_att.get('title') or '(trống)'}",
+        )
+
+    def _open_moved_pdf_dialog(self, item_or_att: Dict[str, Any]) -> None:
+        rel_path = str(
+            item_or_att.get("canonical_relpath")
+            or item_or_att.get("local_relpath")
+            or item_or_att.get("title")
+            or "(trống)"
+        )
+        mark_uid = str(item_or_att.get("canonical_uid") or "").strip()
+        if not mark_uid:
+            mark_uid = _exporter_make_canonical_uid(
+                str(item_or_att.get("sha256") or ""),
+                int(item_or_att.get("file_size") or 0),
+                fallback_url=str(item_or_att.get("source_url") or rel_path or ""),
+            )
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Tệp PDF đã được di chuyển khỏi kho gốc")
+        dlg.geometry("620x250")
+        dlg.resizable(False, False)
+        dlg.configure(fg_color=PALETTE["sidebar"])
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.grid_columnconfigure(0, weight=1)
+
+        msg = (
+            "Tệp PDF này đã được tải trước đó (ever_downloaded=1) nhưng hiện đã được di chuyển/xóa khỏi:\n"
+            f"  {rel_path}\n\n"
+            "Toàn bộ thông tin chi tiết, mã bộ tiêu chuẩn, BOM, thiết bị và liên kết chéo vẫn đầy đủ 100%.\n"
+            "Bạn có thể trỏ tới thư mục PDF dự phòng hoặc đánh dấu tải bù ở lần cập nhật tiếp theo:"
+        )
+        ctk.CTkLabel(
+            dlg,
+            text=msg,
+            text_color=PALETTE["text"],
+            font=("Segoe UI", 12),
+            justify="left",
+            wraplength=580,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 12))
+
+        btn_row = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(4, 14))
+
+        def _pick_alt_and_retry() -> None:
+            chosen = self._browse_alt_files_dir()
+            if chosen is None:
+                return
+            resolved = self.reader.resolve_safe_path(rel_path)
+            if resolved is not None and resolved.is_file():
+                dlg.destroy()
+                try:
+                    os.startfile(os.path.normpath(str(resolved)))  # type: ignore[attr-defined]
+                except OSError as exc:
+                    messagebox.showerror("Lỗi mở tệp", f"Không thể mở tệp:\n{resolved}\n\nChi tiết: {exc}")
+            else:
+                messagebox.showinfo(
+                    "Chưa thấy tệp trong thư mục dự phòng",
+                    f"Không tìm thấy tệp khớp '{Path(rel_path).name}' trong:\n{chosen}",
+                    parent=dlg,
+                )
+
+        def _mark_redownload() -> None:
+            if mark_uid:
+                self._selected_redownload_uids.add(mark_uid)
+                self._set_update_file_mode("selective")
+                self.footer_var.set(
+                    f"Đã đánh dấu tải lại ({len(self._selected_redownload_uids)} tệp chọn lọc)."
+                )
+            dlg.destroy()
+
+        ctk.CTkButton(
+            btn_row,
+            text="Chọn thư mục chứa PDF dự phòng...",
+            width=235,
+            command=_pick_alt_and_retry,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btn_row,
+            text="Đánh dấu tải lại ở lần Cập nhật tới",
+            width=235,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            command=_mark_redownload,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btn_row,
+            text="Đóng",
+            width=85,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=dlg.destroy,
+        ).pack(side="right")
+
+    @staticmethod
+    def _filter_ledger_rows(
+        rows: List[Dict[str, Any]],
+        query: str = "",
+        disk_filter: str = "Tất cả",
+    ) -> List[Dict[str, Any]]:
+        tokens = _compile_search_tokens(query)
+        df_low = fold_vietnamese_text(disk_filter)
+        filtered: List[Dict[str, Any]] = []
+        for row in rows:
+            on_disk = bool(row.get("on_disk_now"))
+            if "di chuyen" in df_low or "thieu" in df_low:
+                if on_disk:
+                    continue
+            elif "con tren dia" in df_low:
+                if not on_disk:
+                    continue
+            if tokens:
+                hay = fold_vietnamese_text(
+                    f"{row.get('file_name') or ''} {row.get('category_folder') or ''} "
+                    f"{row.get('relative_path') or ''} {row.get('canonical_uid') or ''}"
+                )
+                norms = [normalize_link_key(str(row.get("file_name") or ""))]
+                if not _tokens_match(tokens, hay, norms):
+                    continue
+            filtered.append(row)
+        return filtered
+
+    def _open_downloaded_files_ledger_dialog(self) -> None:
+        all_rows = self.reader.get_downloaded_files_ledger()
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Danh sách tệp đã tải & Tùy chọn tải lại (Ledger)")
+        dlg.geometry("1120x620")
+        dlg.configure(fg_color=PALETTE["bg"])
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.grid_columnconfigure(0, weight=1)
+        dlg.grid_rowconfigure(2, weight=1)
+        self._active_ledger_dlg = dlg
+
+        working_selected: set[str] = set(self._selected_redownload_uids)
+        filtered_rows_ref: List[Dict[str, Any]] = []
+        row_by_cuid: Dict[str, Dict[str, Any]] = {
+            str(r.get("canonical_uid") or ""): r for r in all_rows if r.get("canonical_uid")
+        }
+
+        moved_total = sum(1 for r in all_rows if not r.get("on_disk_now"))
+        on_disk_total = sum(1 for r in all_rows if r.get("on_disk_now"))
+        hdr_lbl = ctk.CTkLabel(
+            dlg,
+            text=(
+                f"Tổng tệp đã tải trong sổ: {len(all_rows)} | "
+                f"Còn trên đĩa: {on_disk_total} | "
+                f"Đã di chuyển (thiếu trên đĩa): {moved_total}"
+            ),
+            text_color=PALETTE["text"],
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
+        )
+        hdr_lbl.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+
+        fbar = ctk.CTkFrame(dlg, fg_color=PALETTE["sidebar"], corner_radius=8)
+        fbar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        fbar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(fbar, text="Tìm kiếm:", text_color=PALETTE["muted"], font=("Segoe UI", 11, "bold")).grid(
+            row=0, column=0, padx=(10, 6), pady=6, sticky="w"
+        )
+        ledger_search_var = tk.StringVar(value="")
+        search_ent = ctk.CTkEntry(
+            fbar,
+            textvariable=ledger_search_var,
+            placeholder_text="Tên tệp, thư mục phân nhóm, đường dẫn...",
+            fg_color=PALETTE["card"],
+            border_color=PALETTE["border"],
+        )
+        search_ent.grid(row=0, column=1, padx=(0, 8), pady=6, sticky="ew")
+
+        ledger_disk_var = tk.StringVar(value="Tất cả")
+        disk_menu = ctk.CTkOptionMenu(
+            fbar,
+            variable=ledger_disk_var,
+            values=["Tất cả", "Đã di chuyển (thiếu trên đĩa)", "Còn trên đĩa"],
+            width=220,
+        )
+        disk_menu.grid(row=0, column=2, padx=(0, 8), pady=6)
+
+        sel_count_lbl = ctk.CTkLabel(
+            fbar,
+            text=f"Đang chọn: {len(working_selected)} tệp",
+            text_color=PALETTE["accent"],
+            font=("Segoe UI", 11, "bold"),
+        )
+        sel_count_lbl.grid(row=0, column=3, padx=(0, 10), pady=6)
+
+        tree_frame = ctk.CTkFrame(dlg, fg_color=PALETTE["card"], corner_radius=8)
+        tree_frame.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+
+        ledger_cols = (
+            "sel",
+            "disk_status",
+            "file_name",
+            "category",
+            "size",
+            "shared_cnt",
+            "first_dl",
+            "relpath",
+        )
+        ledger_tree = ttk.Treeview(
+            tree_frame,
+            columns=ledger_cols,
+            show="headings",
+            selectmode="browse",
+            style="Offline.Treeview",
+        )
+        for col, text, w, anchor in (
+            ("sel", "Chọn", 50, "center"),
+            ("disk_status", "Trạng thái trên đĩa", 160, "center"),
+            ("file_name", "Tên tệp", 230, "w"),
+            ("category", "Phân nhóm", 145, "w"),
+            ("size", "Dung lượng", 90, "e"),
+            ("shared_cnt", "Số mã dùng chung", 110, "center"),
+            ("first_dl", "Ngày tải", 130, "center"),
+            ("relpath", "Đường dẫn tương đối", 240, "w"),
+        ):
+            ledger_tree.heading(col, text=text)
+            ledger_tree.column(col, width=w, minwidth=45, anchor=anchor, stretch=(col in ("file_name", "relpath")))
+
+        lvsb = ttk.Scrollbar(tree_frame, orient="vertical", command=ledger_tree.yview)
+        lhsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=ledger_tree.xview)
+        ledger_tree.configure(yscrollcommand=lvsb.set, xscrollcommand=lhsb.set)
+        ledger_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=(6, 0))
+        lvsb.grid(row=0, column=1, sticky="ns", padx=(0, 6), pady=(6, 0))
+        lhsb.grid(row=1, column=0, sticky="ew", padx=(6, 0), pady=(0, 6))
+
+        def _render_ledger_tree(*_args: Any) -> None:
+            filtered = self._filter_ledger_rows(all_rows, ledger_search_var.get(), ledger_disk_var.get())
+            filtered_rows_ref[:] = filtered
+            ledger_tree.delete(*ledger_tree.get_children())
+            for r in filtered:
+                cuid = str(r.get("canonical_uid") or "")
+                if not cuid:
+                    continue
+                checked = "✓" if cuid in working_selected else " "
+                if r.get("on_disk_now"):
+                    d_stat = "✔ Còn trên đĩa"
+                elif r.get("available_offline"):
+                    d_stat = "📂 Ở thư mục dự phòng"
+                else:
+                    d_stat = "📦 Đã di chuyển (thiếu)"
+                ledger_tree.insert(
+                    "",
+                    "end",
+                    iid=cuid,
+                    values=(
+                        checked,
+                        d_stat,
+                        r.get("file_name") or "",
+                        r.get("category_folder") or "",
+                        _format_bytes(int(r.get("size_bytes") or 0)),
+                        int(r.get("linked_records_count") or 0),
+                        str(r.get("first_downloaded_at") or "")[:19],
+                        r.get("relative_path") or "",
+                    ),
+                )
+            sel_count_lbl.configure(text=f"Đang chọn: {len(working_selected)} tệp")
+
+        def _select_all_moved() -> None:
+            for r in all_rows:
+                cuid = str(r.get("canonical_uid") or "")
+                if cuid and not r.get("on_disk_now"):
+                    working_selected.add(cuid)
+            _render_ledger_tree()
+
+        def _select_all_filtered() -> None:
+            for r in filtered_rows_ref:
+                cuid = str(r.get("canonical_uid") or "")
+                if cuid:
+                    working_selected.add(cuid)
+            _render_ledger_tree()
+
+        def _clear_selection() -> None:
+            working_selected.clear()
+            _render_ledger_tree()
+
+        def _toggle_selected_row() -> None:
+            sel = ledger_tree.selection()
+            if not sel:
+                return
+            for cuid in sel:
+                if cuid in working_selected:
+                    working_selected.remove(cuid)
+                else:
+                    working_selected.add(cuid)
+                if cuid in row_by_cuid:
+                    cur_vals = list(ledger_tree.item(cuid, "values"))
+                    if cur_vals:
+                        cur_vals[0] = "✓" if cuid in working_selected else " "
+                        ledger_tree.item(cuid, values=tuple(cur_vals))
+            sel_count_lbl.configure(text=f"Đang chọn: {len(working_selected)} tệp")
+
+        def _export_ledger_csv() -> None:
+            chosen = filedialog.asksaveasfilename(
+                title="Xuất sổ tệp đã tải (downloaded_files_ledger.csv)",
+                initialfile="downloaded_files_ledger.csv",
+                defaultextension=".csv",
+                filetypes=[("CSV UTF-8 (*.csv)", "*.csv")],
+                parent=dlg,
+            )
+            if not chosen:
+                return
+            try:
+                out_p = self.reader.export_downloaded_files_ledger(chosen)
+                messagebox.showinfo("Xuất thành công", f"Đã xuất sổ tệp đã tải ra:\n{out_p}", parent=dlg)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Lỗi xuất CSV", f"Không thể xuất sổ:\n{exc}", parent=dlg)
+
+        def _apply_and_close() -> None:
+            self._selected_redownload_uids = set(working_selected)
+            if self._selected_redownload_uids:
+                self._set_update_file_mode("selective")
+            self.footer_var.set(f"Đã chọn lọc {len(self._selected_redownload_uids)} tệp để tải bù.")
+            self._active_ledger_dlg = None
+            dlg.destroy()
+
+        def _apply_and_update_now() -> None:
+            self._selected_redownload_uids = set(working_selected)
+            if not self._selected_redownload_uids:
+                messagebox.showinfo(
+                    "Chưa chọn tệp",
+                    "Vui lòng tích chọn ít nhất 1 tệp (hoặc bấm 'Chọn tất cả tệp đã di chuyển').",
+                    parent=dlg,
+                )
+                return
+            self._set_update_file_mode("selective")
+            self._active_ledger_dlg = None
+            dlg.destroy()
+            self._open_update_dialog()
+
+        search_ent.bind("<KeyRelease>", _render_ledger_tree)
+        disk_menu.configure(command=lambda _v: _render_ledger_tree())
+        ledger_tree.bind("<Double-1>", lambda _e: _toggle_selected_row())
+        ledger_tree.bind("<space>", lambda _e: _toggle_selected_row())
+
+        # Expose testable methods/vars cleanly on dialog
+        dlg.ledger_tree = ledger_tree  # type: ignore[attr-defined]
+        dlg.ledger_search_var = ledger_search_var  # type: ignore[attr-defined]
+        dlg.ledger_disk_var = ledger_disk_var  # type: ignore[attr-defined]
+        dlg.select_all_moved = _select_all_moved  # type: ignore[attr-defined]
+        dlg.select_all_filtered = _select_all_filtered  # type: ignore[attr-defined]
+        dlg.clear_selection = _clear_selection  # type: ignore[attr-defined]
+        dlg.toggle_selected_row = _toggle_selected_row  # type: ignore[attr-defined]
+        dlg.apply_and_close = _apply_and_close  # type: ignore[attr-defined]
+        dlg.refresh_view = _render_ledger_tree  # type: ignore[attr-defined]
+
+        btn_bar1 = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_bar1.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
+        ctk.CTkButton(btn_bar1, text="Chọn tất cả tệp đã di chuyển", width=195, command=_select_all_moved).pack(
+            side="left", padx=(0, 6)
+        )
+        ctk.CTkButton(
+            btn_bar1,
+            text="Chọn toàn bộ đang lọc",
+            width=165,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=_select_all_filtered,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            btn_bar1,
+            text="Bỏ chọn tất cả",
+            width=125,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=_clear_selection,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            btn_bar1,
+            text="Tích chọn / Bỏ chọn dòng",
+            width=165,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=_toggle_selected_row,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            btn_bar1,
+            text="Xuất downloaded_files_ledger.csv",
+            width=220,
+            fg_color=PALETTE["success"],
+            hover_color="#178250",
+            command=_export_ledger_csv,
+        ).pack(side="right")
+
+        btn_bar2 = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_bar2.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        ctk.CTkButton(
+            btn_bar2,
+            text="Áp dụng chọn lọc & Đóng",
+            width=185,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["accent"],
+            command=_apply_and_close,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btn_bar2,
+            text="Cập nhật ngay các tệp đã chọn",
+            width=215,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            command=_apply_and_update_now,
+        ).pack(side="left")
+        ctk.CTkButton(
+            btn_bar2,
+            text="Đóng",
+            width=85,
+            fg_color=PALETTE["card_alt"],
+            hover_color=PALETTE["border"],
+            command=dlg.destroy,
+        ).pack(side="right")
+
+        _render_ledger_tree()
 
     def _open_selected_all_attachment_folder(self) -> None:
         att = self._get_selected_all_attachment()
@@ -7215,12 +8570,22 @@ class OfflineLookupApp(ctk.CTk):
             )
             return
 
-        incremental = bool(self.incremental_var.get())
-        mode_desc = (
-            "Cập nhật gia tăng (giữ nguyên tệp không đổi)"
-            if incremental
-            else "Tải lại toàn bộ (--force-redownload-all)"
-        )
+        file_mode = self._selected_update_file_mode()
+        incremental = bool(self.incremental_var.get()) and file_mode != "force_all"
+        if file_mode == "selective" and not self._selected_redownload_uids:
+            messagebox.showinfo(
+                "Chưa chọn tệp tải bù",
+                "Chế độ hiện tại là 'Tải bù theo danh sách chọn lọc' nhưng bạn chưa chọn tệp nào.\n"
+                "Hãy mở 'Danh sách tệp đã tải' để chọn các tệp cần tải lại trước.",
+            )
+            return
+
+        if file_mode == "new_only":
+            mode_desc = "Chỉ tải tệp MỚI & cập nhật tình trạng (Bỏ qua tệp đã tải/di chuyển)"
+        elif file_mode == "selective":
+            mode_desc = f"Tải bù chọn lọc ({len(self._selected_redownload_uids)} tệp được chọn)"
+        else:
+            mode_desc = "Tải lại toàn bộ tệp (--force-redownload-all)"
 
         dlg = ctk.CTkToplevel(self)
         dlg.title("Cập nhật dữ liệu Intramart (Runtime Session)")
@@ -7290,6 +8655,7 @@ class OfflineLookupApp(ctk.CTk):
                 part1_script=part1_script,
                 parts_all_script=parts_all_script,
                 incremental=incremental,
+                update_file_mode=file_mode,
                 user_id=uid,
                 jsessionid=jsess,
                 raw_cookie=raw_cookie,
@@ -7314,7 +8680,20 @@ class OfflineLookupApp(ctk.CTk):
         user_id: str,
         jsessionid: str,
         raw_cookie: str,
+        update_file_mode: str = "new_only",
     ) -> None:
+        redownload_json_path: Optional[Path] = None
+        if update_file_mode == "selective":
+            storage_root = Path(self.app_config.storage_dir)
+            logs_dir = storage_root / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            redownload_json_path = logs_dir / f"redownload_uids_{os.getpid()}_{int(dt.datetime.now().timestamp())}.json"
+            _atomic_write_text(
+                redownload_json_path,
+                json.dumps(sorted(self._selected_redownload_uids), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
         runs_to_execute: List[Tuple[Path, List[str]]] = []
         if target_code in ("part1", "all_1_to_10"):
             runs_to_execute.append(
@@ -7325,6 +8704,8 @@ class OfflineLookupApp(ctk.CTk):
                         storage_dir=self.app_config.storage_dir,
                         delay=self.app_config.crawl_delay_sec,
                         target_scope="part1",
+                        update_file_mode=update_file_mode,
+                        redownload_uids_file=redownload_json_path,
                     ),
                 )
             )
@@ -7337,6 +8718,8 @@ class OfflineLookupApp(ctk.CTk):
                         storage_dir=self.app_config.storage_dir,
                         delay=0.2,
                         target_scope="all",
+                        update_file_mode=update_file_mode,
+                        redownload_uids_file=redownload_json_path,
                     ),
                 )
             )
@@ -7354,7 +8737,7 @@ class OfflineLookupApp(ctk.CTk):
 
         self._crawler_running = True
         self.update_data_btn.configure(state="disabled", text="Đang cập nhật...")
-        self.footer_var.set(f"Đang chạy cập nhật ({'gia tăng' if incremental else 'tải lại toàn bộ'})...")
+        self.footer_var.set(f"Đang chạy cập nhật ({update_file_mode})...")
 
         def _worker() -> None:
             rc = 0
@@ -7389,6 +8772,11 @@ class OfflineLookupApp(ctk.CTk):
             finally:
                 child_env.pop("INTRAMART_JSESSIONID", None)
                 child_env.pop("INTRAMART_COOKIE", None)
+                if redownload_json_path is not None and redownload_json_path.exists():
+                    try:
+                        redownload_json_path.unlink()
+                    except OSError:
+                        pass
 
             err_tail = "\n".join(lines_tail)
             if not self._is_closing:

@@ -2737,10 +2737,10 @@ class TestM4Crawler(unittest.TestCase):
             self.assertEqual(r_init["exit_code"], crawler_mod.EXIT_OK)
             self.assertEqual(r_init["downloaded_files"], 3)
 
-            # 2. Incremental update with unchanged ETag/Last-Modified/Content-Length -> 0 GETs!
+            # 2. Incremental HEAD update with unchanged ETag/Last-Modified/Content-Length -> 0 GETs!
             fake_sess.calls.clear()
             r_unchanged = crawler.run(
-                mode="update", skip_bom=True, skip_equip=True, incremental=True, run_id="inc_unchanged"
+                mode="update", skip_bom=True, skip_equip=True, incremental=True, update_file_mode="check_changed", run_id="inc_unchanged"
             )
             self.assertEqual(r_unchanged["exit_code"], crawler_mod.EXIT_OK)
             self.assertEqual([c for c in fake_sess.calls if c[0] == "GET"], [])
@@ -2755,7 +2755,7 @@ class TestM4Crawler(unittest.TestCase):
             fake_sess.calls.clear()
 
             r_changed = crawler.run(
-                mode="update", skip_bom=True, skip_equip=True, incremental=True, run_id="inc_changed"
+                mode="update", skip_bom=True, skip_equip=True, incremental=True, update_file_mode="check_changed", run_id="inc_changed"
             )
             self.assertEqual(r_changed["exit_code"], crawler_mod.EXIT_OK)
             head_shared = [u for m, u, _ in fake_sess.calls if m == "HEAD" and "shared_inc.pdf" in u]
@@ -3199,7 +3199,7 @@ class TestAdversarialRegressions(unittest.TestCase):
             server_state["u1_etag"] = '"p1-v2"'
             fake_sess.calls.clear()
 
-            r_upd = crawler.run(mode="update", skip_bom=True, skip_equip=True, incremental=True, run_id="cv_upd")
+            r_upd = crawler.run(mode="update", skip_bom=True, skip_equip=True, incremental=True, update_file_mode="check_changed", run_id="cv_upd")
             self.assertEqual(r_upd["exit_code"], crawler_mod.EXIT_OK)
             self.assertEqual(len([u for m, u, _ in fake_sess.calls if m == "HEAD" and "SharedSpec.pdf" in u]), 1)
             self.assertEqual(len([u for m, u, _ in fake_sess.calls if m == "GET" and "SharedSpec.pdf" in u]), 1)
@@ -3219,6 +3219,479 @@ class TestAdversarialRegressions(unittest.TestCase):
             self.assertEqual(len([u for u in force_gets if "SharedSpec.pdf" in u]), 1)
             self.assertEqual(len([u for u in force_gets if "MirrorSpec.pdf" in u]), 1)
             self.assertFalse(legacy_files.exists() and any(p.is_file() for p in legacy_files.rglob("*")))
+
+    def test_smart_update_new_only_selective_moved_pdfs_khsx_and_inactive_sync(self) -> None:
+        u_old1 = "http://192.168.40.23/TLCTSX/LaiLich/old1.pdf"
+        u_old2 = "http://192.168.40.23/TLCTSX/LaiLich/old2.pdf"
+        u_vanish = "http://192.168.40.23/TLCTSX/LaiLich/vanish.pdf"
+        u_new = "http://192.168.40.23/TLCTSX/LaiLich/new_brand.pdf"
+
+        def _make_html(rows: List[Tuple[str, str, str, str]]) -> str:
+            body_rows = []
+            for stt_i, (code, khsx, fname, url) in enumerate(rows, start=1):
+                body_rows.append(
+                    f"""
+                    <tr name="list_item"><td><table><tr>
+                      <td>{stt_i}</td><td><span class="toggle-text"><font>{code}</font></span></td>
+                      <td>DC</td><td>P1</td><td>C1</td><td>Bộ</td><td>KT</td><td>{khsx}</td><td>KH</td><td></td>
+                    </tr></table></td></tr>
+                    <tr name="item" class="item-row"><td>
+                      <table class="tblItem"><tr><th colspan="2">1. Lai lịch</th></tr>
+                        <tr><td>Doc</td><td><a href="{url}" title="{fname}">{code}</a></td></tr>
+                      </table>
+                    </td></tr>
+                    """
+                )
+            return f"""<!DOCTYPE html><html><body><span id="spanTotalPage">1</span>
+            <table id="tblList">{''.join(body_rows)}</table></body></html>"""
+
+        server_state = {
+            "phase": "v1",
+            "old1_bytes": b"%PDF-1.4 OLD1_V1",
+            "old2_bytes": b"%PDF-1.4 OLD2_V1",
+            "vanish_bytes": b"%PDF-1.4 VANISH_V1",
+            "new_bytes": b"%PDF-1.4 BRAND_NEW_V1",
+        }
+        html_v1 = _make_html(
+            [
+                ("MTR-OLD1", "Có", "old1.pdf", u_old1),
+                ("MTR-OLD2", "Có", "old2.pdf", u_old2),
+                ("MTR-VANISH", "Có", "vanish.pdf", u_vanish),
+            ]
+        )
+        html_v2 = _make_html(
+            [
+                ("MTR-OLD1", "Có", "old1.pdf", u_old1),
+                ("MTR-OLD2", "Không", "old2.pdf", u_old2),
+                ("MTR-NEW", "Có", "new_brand.pdf", u_new),
+            ]
+        )
+        xlsx_v1 = _make_xlsx_bytes([["STT", "Code"], [1, "A"], [2, "B"], [3, "C"]])
+
+        def _handler(method: str, url: str, kwargs: Dict[str, Any]) -> _FakeResponse:
+            if method == "POST" and "action=5050" in url:
+                return _FakeResponse(200, content=xlsx_v1)
+            if method == "POST" and "action=5040" in url:
+                html_out = html_v1 if server_state["phase"] == "v1" else html_v2
+                return _FakeResponse(200, text=html_out, headers={"Content-Type": "text/html"})
+            if method == "GET":
+                for suf, key, etag in (
+                    ("old1.pdf", "old1_bytes", '"o1"'),
+                    ("old2.pdf", "old2_bytes", '"o2"'),
+                    ("vanish.pdf", "vanish_bytes", '"vn"'),
+                    ("new_brand.pdf", "new_bytes", '"nw"'),
+                ):
+                    if url.endswith("/" + suf):
+                        return _FakeResponse(
+                            200,
+                            content=server_state[key],
+                            headers={"Content-Type": "application/pdf", "ETag": etag},
+                        )
+            return _FakeResponse(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sess = _FakeSession(_handler)
+            crawler = crawler_mod.Part1Crawler(
+                storage_dir=tmp,
+                delay=0.0,
+                session=fake_sess,  # type: ignore[arg-type]
+                file_session=fake_sess,  # type: ignore[arg-type]
+                min_free_gb=0.0,
+                allow_zero_delay_for_test=True,
+            )
+
+            # 1. Initial crawl downloads 3 files
+            r1 = crawler.run(mode="crawl", skip_bom=True, skip_equip=True)
+            self.assertEqual(r1["exit_code"], crawler_mod.EXIT_OK)
+            self.assertEqual(r1["downloaded_files"], 3)
+
+            db_path = Path(tmp) / "catalog_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                old1_row = conn.execute(
+                    "SELECT canonical_uid, local_relpath, ever_downloaded FROM attachments WHERE original_filename = 'old1.pdf'"
+                ).fetchone()
+                old2_row = conn.execute(
+                    "SELECT canonical_uid, local_relpath, ever_downloaded FROM attachments WHERE original_filename = 'old2.pdf'"
+                ).fetchone()
+                vanish_rec = conn.execute(
+                    "SELECT record_uid FROM catalog_records WHERE item_code = 'MTR-VANISH'"
+                ).fetchone()
+            assert old1_row and old2_row and vanish_rec
+            old1_cuid = old1_row["canonical_uid"]
+            self.assertEqual(int(old1_row["ever_downloaded"]), 1)
+
+            # 2. Simulate user moving old1.pdf and old2.pdf away from shared_files/
+            (Path(tmp) / old1_row["local_relpath"]).unlink()
+            (Path(tmp) / old2_row["local_relpath"]).unlink()
+
+            # 3. Default mode='update' (update_file_mode='new_only'):
+            # - downloads ONLY brand-new new_brand.pdf
+            # - 0 HEAD/GET for moved old1.pdf / old2.pdf / vanished
+            # - updates old2 khsx_status -> 'Không' & marks MTR-VANISH is_active=0 ('Không còn sử dụng')
+            server_state["phase"] = "v2"
+            server_state["old1_bytes"] = b"%PDF-1.4 OLD1_REDOWNLOADED"
+            fake_sess.calls.clear()
+
+            r2 = crawler.run(mode="update", skip_bom=True, skip_equip=True)
+            self.assertEqual(r2["exit_code"], crawler_mod.EXIT_OK)
+            self.assertEqual(r2["update_file_mode"], "new_only")
+            head_urls = [u for m, u, _ in fake_sess.calls if m == "HEAD"]
+            self.assertFalse(any(x in u for u in head_urls for x in ("old1.pdf", "old2.pdf", "vanish.pdf")))
+            get_upd = [u for m, u, _ in fake_sess.calls if m == "GET"]
+            self.assertEqual(get_upd, [u_new])
+            self.assertEqual(r2["run_downloaded"], 1)
+
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                v_row = conn.execute(
+                    "SELECT is_active, doc_status FROM catalog_records WHERE record_uid = ?",
+                    (vanish_rec["record_uid"],),
+                ).fetchone()
+                self.assertIsNotNone(v_row)
+                self.assertEqual(int(v_row["is_active"]), 0)
+                self.assertEqual(v_row["doc_status"], "Không còn sử dụng")
+
+                khsx_rows = conn.execute(
+                    "SELECT khsx_status, is_active FROM catalog_records WHERE item_code = 'MTR-OLD2' AND is_active = 1"
+                ).fetchall()
+                self.assertEqual(len(khsx_rows), 1)
+                self.assertEqual(khsx_rows[0]["khsx_status"], "Không")
+
+                att_old1 = conn.execute(
+                    "SELECT download_status, ever_downloaded FROM attachments WHERE original_filename = 'old1.pdf'"
+                ).fetchone()
+                att_old2 = conn.execute(
+                    "SELECT download_status, ever_downloaded FROM attachments WHERE original_filename = 'old2.pdf'"
+                ).fetchall()
+                self.assertNotEqual(att_old1["download_status"], "failed")
+                self.assertEqual(int(att_old1["ever_downloaded"]), 1)
+                for a2 in att_old2:
+                    self.assertNotEqual(a2["download_status"], "failed")
+                    self.assertEqual(int(a2["ever_downloaded"]), 1)
+
+            # 4. Selective CLI (--update-file-mode selective --redownload-uids-file ...):
+            # Re-downloads ONLY old1_cuid while leaving moved old2 untouched
+            uid_file = Path(tmp) / "reselect.json"
+            uid_file.write_text(json.dumps([old1_cuid]), encoding="utf-8")
+            fake_sess.calls.clear()
+            with patch.dict(os.environ, {"INTRAMART_JSESSIONID": "DUMMY"}, clear=False):
+                with patch.object(crawler_mod, "build_intramart_session", return_value=fake_sess):
+                    buf_sel = io.StringIO()
+                    with contextlib.redirect_stdout(buf_sel):
+                        rc_sel = crawler_mod.main(
+                            [
+                                "--mode",
+                                "update",
+                                "--storage-dir",
+                                tmp,
+                                "--skip-bom",
+                                "--skip-equip",
+                                "--update-file-mode",
+                                "selective",
+                                "--redownload-uids-file",
+                                str(uid_file),
+                                "--min-free-gb",
+                                "0",
+                            ]
+                        )
+            self.assertEqual(rc_sel, crawler_mod.EXIT_OK)
+            sel_out = json.loads(buf_sel.getvalue())
+            self.assertEqual(sel_out["update_file_mode"], "selective")
+            self.assertEqual([u for m, u, _ in fake_sess.calls if m == "GET"], [u_old1])
+
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                a1_after = conn.execute(
+                    "SELECT local_relpath, download_status FROM attachments WHERE original_filename = 'old1.pdf'"
+                ).fetchone()
+                self.assertEqual(a1_after["download_status"], "ok")
+                self.assertEqual(
+                    (Path(tmp) / a1_after["local_relpath"]).read_bytes(),
+                    server_state["old1_bytes"],
+                )
+
+            # 5. --force-redownload-all enforces force_all + incremental=False
+            fake_sess.calls.clear()
+            with patch.dict(os.environ, {"INTRAMART_JSESSIONID": "DUMMY"}, clear=False):
+                with patch.object(crawler_mod, "build_intramart_session", return_value=fake_sess):
+                    buf_all = io.StringIO()
+                    with contextlib.redirect_stdout(buf_all):
+                        rc_all = crawler_mod.main(
+                            [
+                                "--mode",
+                                "update",
+                                "--storage-dir",
+                                tmp,
+                                "--skip-bom",
+                                "--skip-equip",
+                                "--force-redownload-all",
+                                "--min-free-gb",
+                                "0",
+                            ]
+                        )
+            self.assertEqual(rc_all, crawler_mod.EXIT_OK)
+            all_out = json.loads(buf_all.getvalue())
+            self.assertEqual(all_out["update_file_mode"], "force_all")
+            self.assertFalse(all_out["incremental"])
+            all_gets = set(u for m, u, _ in fake_sess.calls if m == "GET")
+            self.assertEqual(all_gets, {u_old1, u_old2, u_new})
+
+    def test_part1_zero_byte_200_session_expiry_and_empty_scan_guard(self) -> None:
+        u_ok = "http://192.168.40.23/TLCTSX/LaiLich/guard_ok.pdf"
+        u_vdm = "http://vdm-intramart/imart/DOCServlet?action=5049&fileId=99"
+        xlsx_ok = _make_xlsx_bytes([["STT", "Code"], [1, "MTR-GUARD"]])
+        html_ok = f"""<!DOCTYPE html><html><body><span id="spanTotalPage">1</span>
+        <table id="tblList">
+          <tr name="list_item"><td><table><tr>
+            <td>1</td><td><span class="toggle-text"><font>MTR-GUARD</font></span></td>
+            <td>DC</td><td>P1</td><td>C1</td><td>Bộ</td><td>KT</td><td>Có</td><td>KH</td><td></td>
+          </tr></table></td></tr>
+          <tr name="item" class="item-row"><td>
+            <table class="tblItem"><tr><th colspan="2">1. Lai lịch</th></tr>
+              <tr><td>Doc</td><td><a href="{u_ok}" title="guard_ok.pdf">GUARD-1</a></td></tr>
+            </table>
+          </td></tr>
+        </table></body></html>"""
+        html_with_vdm = f"""<!DOCTYPE html><html><body><span id="spanTotalPage">1</span>
+        <table id="tblList">
+          <tr name="list_item"><td><table><tr>
+            <td>1</td><td><span class="toggle-text"><font>MTR-VDM</font></span></td>
+            <td>DC</td><td>P1</td><td>C1</td><td>Bộ</td><td>KT</td><td>Có</td><td>KH</td><td></td>
+          </tr></table></td></tr>
+          <tr name="item" class="item-row"><td>
+            <table class="tblItem"><tr><th colspan="2">1. Lai lịch</th></tr>
+              <tr><td>Doc</td><td><a href="{u_vdm}" title="vdm_zero.pdf">VDM-1</a></td></tr>
+            </table>
+          </td></tr>
+        </table></body></html>"""
+
+        state = {"phase": "ok", "landing_expired": True}
+
+        def _handler(method: str, url: str, kwargs: Dict[str, Any]) -> _FakeResponse:
+            if method == "POST" and "action=5050" in url:
+                if state["phase"] == "zero_scan":
+                    return _FakeResponse(200, content=b"", headers={"Content-Type": "text/html"})
+                return _FakeResponse(200, content=xlsx_ok)
+            if method == "POST" and "action=5040" in url:
+                if state["phase"] == "zero_scan":
+                    return _FakeResponse(200, text="", headers={"Content-Type": "text/html"})
+                if state["phase"] == "vdm_zero_att":
+                    return _FakeResponse(200, text=html_with_vdm, headers={"Content-Type": "text/html"})
+                return _FakeResponse(200, text=html_ok, headers={"Content-Type": "text/html"})
+            if method == "GET" and "action=5040" in url and "isSearch" not in url:
+                if state["landing_expired"]:
+                    return _FakeResponse(
+                        200,
+                        text="<html><title>The login session has timed out.</title></html>",
+                        headers={"Content-Type": "text/html"},
+                    )
+                return _FakeResponse(
+                    200,
+                    text="<html><body><table id='tblList'></table><input name='edtPageNumber' value='1'/></body></html>",
+                    headers={"Content-Type": "text/html"},
+                )
+            if method == "GET" and "action=5049" in url:
+                return _FakeResponse(
+                    200,
+                    content=b"",
+                    headers={"Content-Type": "application/pdf", "Content-Length": "0"},
+                )
+            if method == "GET" and url.endswith("/guard_ok.pdf"):
+                return _FakeResponse(
+                    200,
+                    content=b"%PDF-1.4 GUARD_OK",
+                    headers={"Content-Type": "application/pdf", "ETag": '"g1"'},
+                )
+            return _FakeResponse(404)
+
+        # (a) 0-byte HTTP 200 on search page -> EXIT_SESSION_EXPIRED (and EXIT_ERROR if landing ok),
+        #     preserving is_active=1 on existing records (never calls mark_missing_records_inactive!)
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = _FakeSession(_handler)
+            crawler = crawler_mod.Part1Crawler(
+                storage_dir=tmp,
+                delay=0.0,
+                session=sess,  # type: ignore[arg-type]
+                file_session=sess,  # type: ignore[arg-type]
+                min_free_gb=0.0,
+                allow_zero_delay_for_test=True,
+            )
+            r_init = crawler.run(mode="crawl", skip_bom=True, skip_equip=True)
+            self.assertEqual(r_init["exit_code"], crawler_mod.EXIT_OK)
+
+            state["phase"] = "zero_scan"
+            state["landing_expired"] = True
+            r_exp = crawler.run(mode="update", skip_bom=True, skip_equip=True)
+            self.assertEqual(r_exp["exit_code"], crawler_mod.EXIT_SESSION_EXPIRED)
+            self.assertEqual(r_exp["status"], "paused_session_expired")
+
+            db_path = Path(tmp) / "catalog_index.sqlite"
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                rec_row = conn.execute(
+                    "SELECT is_active, doc_status FROM catalog_records WHERE item_code = 'MTR-GUARD'"
+                ).fetchone()
+            self.assertIsNotNone(rec_row)
+            self.assertEqual(int(rec_row["is_active"]), 1)
+            self.assertNotEqual(rec_row["doc_status"], "Không còn sử dụng")
+
+            # Also if landing probe returns 200 non-expired while search still returns 0-byte HTTP 200 -> aborts without inactivating!
+            state["landing_expired"] = False
+            r_err = crawler.run(mode="update", skip_bom=True, skip_equip=True)
+            self.assertEqual(r_err["exit_code"], crawler_mod.EXIT_ERROR)
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                rec_row2 = conn.execute(
+                    "SELECT is_active, doc_status FROM catalog_records WHERE item_code = 'MTR-GUARD'"
+                ).fetchone()
+            self.assertEqual(int(rec_row2["is_active"]), 1)
+
+        # (b) vdm-intramart attachment returning 0-byte HTTP 200 + expired landing -> EXIT_SESSION_EXPIRED, no 0-byte file saved
+        with tempfile.TemporaryDirectory() as tmp2:
+            state["phase"] = "vdm_zero_att"
+            state["landing_expired"] = True
+            sess2 = _FakeSession(_handler)
+            crawler2 = crawler_mod.Part1Crawler(
+                storage_dir=tmp2,
+                delay=0.0,
+                session=sess2,  # type: ignore[arg-type]
+                file_session=sess2,  # type: ignore[arg-type]
+                min_free_gb=0.0,
+                allow_zero_delay_for_test=True,
+            )
+            r_vdm = crawler2.run(mode="crawl", skip_bom=True, skip_equip=True)
+            self.assertEqual(r_vdm["exit_code"], crawler_mod.EXIT_SESSION_EXPIRED)
+            vault_files = [
+                p for p in (Path(tmp2) / common.SHARED_FILES_DIRNAME).rglob("*")
+                if p.is_file() and "_tmp" not in p.parts
+            ]
+            self.assertEqual(vault_files, [])
+            with contextlib.closing(sqlite3.connect(Path(tmp2) / "catalog_index.sqlite")) as conn:
+                ok_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM attachments WHERE download_status = 'ok'"
+                ).fetchone()[0]
+            self.assertEqual(ok_cnt, 0)
+
+    def test_qmark_filename_url_equip_noise_xlsx_a1_dimension_and_bom_collision_free(self) -> None:
+        # 1. Static 192.168.40.23 URL with literal '?' inside filename keeps .pdf path
+        q_url = "http://192.168.40.23/TLCTSX/CPLine/CP-11-AU5BA-T000923401-VDM-T44?48&T52&53.pdf"
+        enc_q = crawler_mod.encode_attachment_url(q_url)
+        self.assertIn("%3F48&T52&53.pdf", enc_q)
+        self.assertNotIn("?48", enc_q)
+
+        # Servlet query string remains untouched
+        srv_url = "http://vdm-intramart/imart/DOCServlet?action=5040&isSearch=1"
+        self.assertEqual(crawler_mod.encode_attachment_url(srv_url), srv_url)
+
+        # 2. Equipment parser skips repeated <td> header row and strips `, resultNum=...` (both JS & HTML table)
+        eq_html_js = """<!DOCTYPE html><html><body>
+        <script>
+        let raw = [{Id: "1", ProcessCode: "RS385", DeviceCode: "DV-01", Quantity: 4, Note: "OK"}], resultNum=14231;
+        </script></body></html>"""
+        eq_parsed = crawler_mod.parse_equipment_page(eq_html_js)
+        self.assertEqual(len(eq_parsed["items"]), 1)
+        self.assertEqual(eq_parsed["items"][0]["process_code"], "RS385")
+        self.assertEqual(eq_parsed["items"][0]["quantity"], "4")
+        self.assertEqual(eq_parsed["items"][0]["note"], "OK")
+
+        eq_html_tbl = """<!DOCTYPE html><html><body>
+        <table id="list_table">
+          <tr><td>STT</td><td>Mã công đoạn</td><td>Tên CĐ</td><td>Tên TB</td><td>Mã thiết bị</td><td>SL</td><td>Ghi chú</td></tr>
+          <tr><td>1</td><td>RS385</td><td>Quấn dây</td><td>Máy quấn</td><td>DV-01</td><td>4, resultNum=14231</td><td>OK, resultNum=14231</td></tr>
+        </table></body></html>"""
+        eq_tbl_parsed = crawler_mod.parse_equipment_page(eq_html_tbl)
+        self.assertEqual(len(eq_tbl_parsed["items"]), 1)
+        self.assertEqual(eq_tbl_parsed["items"][0]["quantity"], "4")
+        self.assertEqual(eq_tbl_parsed["items"][0]["note"], "OK")
+
+        # 3. count_excel_export_rows handles corrupted `<dimension ref="A1"/>` in .xlsx XML
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_xlsx = Path(tmp) / "dim_a1.xlsx"
+            raw_xlsx.write_bytes(
+                _make_xlsx_bytes([["STT", "Mã số", "Tên"], [1, "A1", "Row 1"], [2, "A2", "Row 2"], [3, "A3", "Row 3"]])
+            )
+            import re
+            import zipfile
+
+            patched_xlsx = Path(tmp) / "dim_a1_corrupt.xlsx"
+            with zipfile.ZipFile(raw_xlsx, "r") as zin, zipfile.ZipFile(patched_xlsx, "w") as zout:
+                for info in zin.infolist():
+                    data = zin.read(info.filename)
+                    if info.filename.startswith("xl/worksheets/sheet"):
+                        xml_txt = data.decode("utf-8")
+                        xml_txt = re.sub(r'<dimension\s+ref="[^"]+"\s*/>', '<dimension ref="A1"/>', xml_txt)
+                        data = xml_txt.encode("utf-8")
+                    zout.writestr(info, data)
+            self.assertEqual(crawler_mod.count_excel_export_rows(patched_xlsx), 3)
+
+            # 4. Collision-free & idempotent upsert_bom_items + accurate ERROR_ITEM missing_on_disk
+            store = Path(tmp) / "vault"
+            bom_batch = [
+                {
+                    "model": "FC140RE",
+                    "mtr_code": "70782N",
+                    "part_no": "P1",
+                    "mtr_desc": "Motor 1",
+                    "comp_code": "98BZU",
+                    "comp_name": "Washer A",
+                    "customer_code": "C1",
+                    "customer_name": "MAGNA A",
+                    "pm_level": "1",
+                },
+                {
+                    "model": "FC140RE",
+                    "mtr_code": "70782N",
+                    "part_no": "P1",
+                    "mtr_desc": "Motor 1",
+                    "comp_code": "98BZU",
+                    "comp_name": "Washer B",
+                    "customer_code": "C1",
+                    "customer_name": "MAGNA B",
+                    "pm_level": "1",
+                },
+                {
+                    "model": "FC140RE",
+                    "mtr_code": "70782N",
+                    "part_no": "P1",
+                    "mtr_desc": "Motor 1",
+                    "comp_code": "98BZU",
+                    "comp_name": "Washer A",
+                    "customer_code": "C1",
+                    "customer_name": "MAGNA A",
+                    "pm_level": "1",
+                },
+            ]
+            self.assertEqual(exporter.upsert_bom_items(store, bom_batch), 3)
+            # Re-running same batch stays idempotent at 3 rows
+            self.assertEqual(exporter.upsert_bom_items(store, bom_batch), 3)
+            with contextlib.closing(sqlite3.connect(store / "catalog_index.sqlite")) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM bom_items").fetchone()[0], 3)
+
+            exporter.upsert_part1_records(
+                store,
+                [
+                    {
+                        "record_uid": "rec_404_check",
+                        "item_code": "MTR-404",
+                        "title": "404 vs Missing Check",
+                        "attachments": [
+                            {
+                                "original_filename": "server_404.pdf",
+                                "source_url": "http://192.168.40.23/TLCTSX/server_404.pdf",
+                                "download_status": "failed",
+                                "http_status": 404,
+                                "error_message": "HTTP 404",
+                            }
+                        ],
+                    }
+                ],
+            )
+            out_paths = exporter.export_part1_outputs(store)
+            with Path(out_paths.reconciliation_csv_path).open("r", encoding="utf-8-sig", newline="") as fh:
+                r_rows = [r for r in csv.DictReader(fh) if r["row_kind"] == "ERROR_ITEM"]
+            self.assertEqual(len(r_rows), 1)
+            self.assertEqual(r_rows[0]["missing_on_disk"], "0")
 
 
 if __name__ == "__main__":

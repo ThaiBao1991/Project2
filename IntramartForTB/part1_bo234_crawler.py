@@ -59,6 +59,7 @@ from part1_bo234_exporter import (
     make_attachment_uid,
     make_canonical_uid,
     make_record_uid,
+    mark_missing_records_inactive,
     upsert_bom_items,
     upsert_canonical_file,
     upsert_equipment_items,
@@ -89,6 +90,8 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_DISK_INSUFFICIENT = 2
 EXIT_SESSION_EXPIRED = 3
+
+VALID_UPDATE_FILE_MODES: Tuple[str, ...] = ("new_only", "selective", "force_all", "check_changed")
 
 logger = logging.getLogger("part1_bo234_crawler")
 
@@ -142,11 +145,17 @@ _STRONG_INTRAMART_LOGIN_MARKERS: Tuple[str, ...] = (
     "session timeout",
 )
 
+_INTRAMART_ATTACHMENT_LOGIN_MARKERS: Tuple[str, ...] = tuple(_STRONG_INTRAMART_LOGIN_MARKERS) + (
+    "session has timed out",
+    "the login session has timed out",
+    "login session has timed out",
+)
+
 _BOM_RAW_BACKTICK_RE = re.compile(
     r"\b(?:let|var|const)\s+raw\s*=\s*`([\s\S]*?)`\s*;?"
 )
 _BOM_RAW_BRACKET_RE = re.compile(
-    r"\b(?:let|var|const)\s+raw\s*=\s*(\[[\s\S]*?\])\s*(?:;|</script>|$)",
+    r"\b(?:let|var|const)\s+raw\s*=\s*(\[[\s\S]*?\])\s*(?:,\s*[A-Za-z_$][A-Za-z0-9_$]*\s*=|;|</script>|$)",
     re.IGNORECASE,
 )
 _BOM_KEY_ANCHOR_RE = re.compile(
@@ -242,6 +251,102 @@ def _atomic_hardlink_or_copy(src_path: Path, target_path: Path) -> str:
                 pass
         raise
     return method
+
+
+def _normalize_update_file_mode(
+    update_file_mode: Optional[str],
+    incremental: Optional[bool] = None,
+    force_redownload_all: bool = False,
+) -> Tuple[str, bool]:
+    """Resolve effective (update_file_mode, incremental) honoring --force-redownload-all and mode aliases."""
+    if force_redownload_all or incremental is False:
+        return "force_all", False
+    raw = (update_file_mode or "new_only").strip().lower()
+    if raw not in VALID_UPDATE_FILE_MODES:
+        raise ValueError(
+            f"Invalid update_file_mode {update_file_mode!r}; expected one of {VALID_UPDATE_FILE_MODES}"
+        )
+    if raw == "force_all":
+        return "force_all", False
+    return raw, (True if incremental is None else bool(incremental))
+
+
+def _load_redownload_uid_set(
+    redownload_uids: Optional[Union[str, Sequence[str]]] = None,
+    redownload_uids_file: Optional[Union[str, Path]] = None,
+) -> set[str]:
+    """Parse comma/newline/JSON collections of canonical_uid / att_uid strings into a set."""
+    uids: set[str] = set()
+    if redownload_uids:
+        items: List[str]
+        if isinstance(redownload_uids, str):
+            items = re.split(r"[\s,;]+", redownload_uids)
+        else:
+            items = []
+            for entry in redownload_uids:
+                if entry is None:
+                    continue
+                items.extend(re.split(r"[\s,;]+", str(entry)))
+        for tok in items:
+            clean = tok.strip().strip('"').strip("'")
+            if clean:
+                uids.add(clean)
+
+    if redownload_uids_file:
+        fp = Path(redownload_uids_file)
+        if not fp.is_file():
+            raise FileNotFoundError(f"redownload_uids_file does not exist: {fp}")
+        raw_txt = fp.read_text(encoding="utf-8", errors="replace").strip()
+        if raw_txt:
+            parsed_json = False
+            if raw_txt.startswith("[") or raw_txt.startswith("{"):
+                try:
+                    loaded = json.loads(raw_txt)
+                    if isinstance(loaded, dict):
+                        loaded = loaded.get("uids") or loaded.get("canonical_uids") or []
+                    if isinstance(loaded, list):
+                        for elem in loaded:
+                            clean = str(elem or "").strip()
+                            if clean:
+                                uids.add(clean)
+                        parsed_json = True
+                except ValueError:
+                    pass
+            if not parsed_json:
+                for line in raw_txt.splitlines():
+                    line_clean = line.strip()
+                    if not line_clean or line_clean.startswith("#"):
+                        continue
+                    for tok in re.split(r"[\s,;]+", line_clean):
+                        clean = tok.strip().strip('"').strip("'")
+                        if clean:
+                            uids.add(clean)
+    return uids
+
+
+def _seed_ever_downloaded_urls(db_path: Path) -> set[str]:
+    """Return all source/primary URLs marked ever_downloaded=1 (even if PDFs were moved off disk)."""
+    urls: set[str] = set()
+    with contextlib.closing(_connect_db(db_path)) as conn:
+        for row in conn.execute(
+            "SELECT primary_url FROM canonical_files WHERE ever_downloaded = 1 AND primary_url != ''"
+        ).fetchall():
+            u = (row["primary_url"] or "").strip()
+            if u:
+                urls.add(u)
+                enc = encode_attachment_url(u)
+                if enc:
+                    urls.add(enc)
+        for row in conn.execute(
+            "SELECT source_url FROM attachments WHERE (ever_downloaded = 1 OR download_status = 'ok') AND source_url != ''"
+        ).fetchall():
+            u = (row["source_url"] or "").strip()
+            if u:
+                urls.add(u)
+                enc = encode_attachment_url(u)
+                if enc:
+                    urls.add(enc)
+    return urls
 
 
 def _shared_tmp_dir(storage_root: Path) -> Path:
@@ -558,11 +663,35 @@ def _encode_component_preserving_escapes(text: str, safe: str) -> str:
     return "".join(out)
 
 
+_STATIC_DOC_QMARK_EXT_RE = re.compile(
+    r"\.(?:pdf|xlsx?|xlsm|xlsb|docx?|pptx?|csv|txt|zip|rar|7z|jpg|jpeg|png|gif|tif|tiff|bmp|msg|lnk)$",
+    re.IGNORECASE,
+)
+_RESULT_NUM_TAIL_RE = re.compile(r"(?:[\s\}\]\);,]+|^)\bresultNum\s*=\s*\d+.*$", re.IGNORECASE)
+
+
 def encode_attachment_url(url: str) -> str:
     """Safely percent-encode spaces/Unicode in URL path/query without double-encoding `%xx`."""
     raw = (url or "").strip()
     if not raw:
         return ""
+    # Static file-server paths on 192.168.40.23 occasionally embed literal '?' inside filenames
+    # (e.g. `...T44?48&T52&53.pdf`) where urlsplit() would otherwise chop off the `.pdf` tail.
+    if "?" in raw:
+        base_part, after_q = raw.split("?", 1)
+        after_no_frag = after_q.split("#", 1)[0]
+        lower_base = base_part.lower()
+        is_static_share = (
+            "://192.168.40.23/" in lower_base
+            or "/tlctsx/" in lower_base
+            or "/vdm-wts07/" in lower_base
+        )
+        if is_static_share and "=" not in after_no_frag and _STATIC_DOC_QMARK_EXT_RE.search(after_no_frag):
+            if "#" in after_q:
+                q_body, frag_body = after_q.split("#", 1)
+                raw = f"{base_part}%3F{q_body.replace('?', '%3F')}#{frag_body}"
+            else:
+                raw = f"{base_part}%3F{after_q.replace('?', '%3F')}"
     parts = urlsplit(raw)
     encoded_path = _encode_component_preserving_escapes(
         parts.path, safe="/:@!$&'()*+,;=-._~"
@@ -1086,14 +1215,15 @@ def _clean_js_anchored_value(segment: str) -> str:
                 break
             idx += 1
 
-    # Unquoted or fallback cleanup: strip trailing object/array separators without eating '.'
+    # Unquoted or fallback cleanup: strip trailing `resultNum=...` and object/array separators without eating '.'
+    s = _RESULT_NUM_TAIL_RE.sub("", s)
     while s and s[-1] in ("}", "]", "{", ",", ";", " ", "\t", "\r", "\n"):
         s = s[:-1]
     s = s.strip()
     if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
         q = s[0]
         s = s[1:-1].replace(f"\\{q}", q)
-    return _clean_text(s)
+    return _clean_text(_RESULT_NUM_TAIL_RE.sub("", s))
 
 
 def _parse_key_anchored_objects(raw_body: str, key_re: re.Pattern[str]) -> List[Dict[str, str]]:
@@ -1327,40 +1457,59 @@ def parse_equipment_page(html_text: str) -> Dict[str, Any]:
             if not tds:
                 continue
             cells = [_clean_text(td.get_text(" ", strip=True)) for td in tds]
+            first_cell_f = fold_vietnamese_text(cells[0]) if cells else ""
+            second_cell_f = fold_vietnamese_text(cells[1]) if len(cells) > 1 else ""
+            if first_cell_f in ("stt", "no", "no.") or second_cell_f in (
+                "ma cong doan",
+                "process code",
+                "processcode",
+                "chung loai",
+            ):
+                continue
             btn = tr.select_one("a.btnEdit") or tr.select_one(".btnEdit")
 
-            equip_id = _clean_text(btn.get("data-id")) if btn is not None else ""
-            process_code = _clean_text(btn.get("data-processcode")) if btn is not None else ""
-            process_name = _clean_text(btn.get("data-processname")) if btn is not None else ""
-            device_name = _clean_text(btn.get("data-devicename")) if btn is not None else ""
-            device_code = _clean_text(btn.get("data-devicecode")) if btn is not None else ""
-            note = _clean_text(btn.get("data-note")) if btn is not None else ""
-            quantity = _clean_text(btn.get("data-quantity")) if btn is not None else ""
+            def _clean_eq_val(v: Any) -> str:
+                txt = _clean_text(v)
+                return _clean_text(_RESULT_NUM_TAIL_RE.sub("", txt))
+
+            equip_id = _clean_eq_val(btn.get("data-id")) if btn is not None else ""
+            process_code = _clean_eq_val(btn.get("data-processcode")) if btn is not None else ""
+            process_name = _clean_eq_val(btn.get("data-processname")) if btn is not None else ""
+            device_name = _clean_eq_val(btn.get("data-devicename")) if btn is not None else ""
+            device_code = _clean_eq_val(btn.get("data-devicecode")) if btn is not None else ""
+            note = _clean_eq_val(btn.get("data-note")) if btn is not None else ""
+            quantity = _clean_eq_val(btn.get("data-quantity")) if btn is not None else ""
 
             if not process_code and len(cells) > 1:
-                process_code = cells[1]
+                process_code = _clean_eq_val(cells[1])
             if not process_name and len(cells) > 2:
-                process_name = cells[2]
+                process_name = _clean_eq_val(cells[2])
             if not device_name and len(cells) > 3:
-                device_name = cells[3]
+                device_name = _clean_eq_val(cells[3])
             if not device_code and len(cells) > 4:
-                device_code = cells[4]
+                device_code = _clean_eq_val(cells[4])
             if not quantity and len(cells) >= 7:
                 # Common layout: STT | ProcessCode | ProcessName | DeviceName | DeviceCode | Quantity | Note | Edit
-                quantity = cells[5] if (cells[5].isdigit() or len(cells) >= 8) else ""
+                c5 = _clean_eq_val(cells[5])
+                quantity = c5 if (c5.isdigit() or len(cells) >= 8) else ""
             if not note:
                 if len(cells) >= 8:
-                    note = cells[6]
+                    note = _clean_eq_val(cells[6])
+                elif len(cells) >= 7 and quantity:
+                    note = _clean_eq_val(cells[6])
                 elif len(cells) >= 6 and not quantity:
-                    note = cells[5]
+                    note = _clean_eq_val(cells[5])
 
             if not quantity:
                 if equip_id and equip_id in qty_by_id:
-                    quantity = qty_by_id[equip_id]
+                    quantity = _clean_eq_val(qty_by_id[equip_id])
                 elif (process_code, device_code) in qty_by_pair:
-                    quantity = qty_by_pair[(process_code, device_code)]
+                    quantity = _clean_eq_val(qty_by_pair[(process_code, device_code)])
                 elif row_idx < len(raw_items_list):
-                    quantity = _clean_text(raw_items_list[row_idx].get("Quantity") or "")
+                    quantity = _clean_eq_val(raw_items_list[row_idx].get("Quantity") or "")
+
+            if fold_vietnamese_text(process_code) in ("ma cong doan", "process code", "processcode") and fold_vietnamese_text(device_code) in ("ma thiet bi", "device code", "devicecode"):
+                continue
 
             if any((equip_id, process_code, process_name, device_name, device_code)):
                 items.append(
@@ -1372,6 +1521,24 @@ def parse_equipment_page(html_text: str) -> Dict[str, Any]:
                         "device_code": device_code,
                         "note": note,
                         "quantity": quantity,
+                    }
+                )
+    elif raw_items_list:
+        for obj in raw_items_list:
+            pc_v = _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("ProcessCode") or "")))
+            dc_v = _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("DeviceCode") or "")))
+            if fold_vietnamese_text(pc_v) in ("ma cong doan", "process code", "processcode"):
+                continue
+            if pc_v or dc_v:
+                items.append(
+                    {
+                        "equip_id": _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("Id") or obj.get("id") or ""))),
+                        "process_code": pc_v,
+                        "process_name": _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("ProcessName") or ""))),
+                        "device_name": _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("DeviceName") or ""))),
+                        "device_code": dc_v,
+                        "note": _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("Note") or obj.get("note") or ""))),
+                        "quantity": _clean_text(_RESULT_NUM_TAIL_RE.sub("", _clean_text(obj.get("Quantity") or obj.get("quantity") or ""))),
                     }
                 )
 
@@ -1531,6 +1698,8 @@ def count_excel_export_rows(xlsx_path: Path) -> int:
     wb = openpyxl.load_workbook(str(xlsx_path), read_only=True, data_only=True)
     try:
         ws = wb.active
+        if hasattr(ws, "reset_dimensions"):
+            ws.reset_dimensions()
         non_empty_rows: List[Tuple[Any, ...]] = []
         for row in ws.iter_rows(values_only=True):
             if any(cell is not None and str(cell).strip() != "" for cell in row):
@@ -1574,6 +1743,8 @@ class Part1Crawler:
         min_free_gb: float = 2.0,
         incremental: bool = True,
         allow_zero_delay_for_test: bool = False,
+        update_file_mode: str = "new_only",
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> None:
         cfg = load_config()
         resolved_dir = Path(storage_dir) if storage_dir is not None else Path(cfg.storage_dir)
@@ -1588,7 +1759,12 @@ class Part1Crawler:
         self.session = session
         self.file_session = file_session
         self.min_free_gb = float(min_free_gb)
-        self.incremental = bool(incremental)
+        eff_mode, eff_inc = _normalize_update_file_mode(
+            update_file_mode, incremental=bool(incremental)
+        )
+        self.incremental = eff_inc
+        self.update_file_mode = eff_mode
+        self.redownload_uids: List[str] = sorted(_load_redownload_uid_set(redownload_uids))
         self.max_workers = 1
         self._request_count = 0
 
@@ -1689,6 +1865,48 @@ class Part1Crawler:
             status, body_text, headers=headers, expected_markers=expected_markers
         )
 
+    def _probe_session_expired(self, url: str = PART1_BASE_URL) -> bool:
+        """Probe Part 1 landing URL after 0-byte / empty HTTP 200 responses to verify session state."""
+        target = (url or "").strip() or PART1_BASE_URL
+        if self.session is None:
+            return False
+        try:
+            self._throttle()
+            probe_resp = self.session.get(
+                target,
+                timeout=20,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            return False
+
+        try:
+            if self._check_response_session_expired(
+                probe_resp,
+                expected_markers=(
+                    "tbllist",
+                    "formvm",
+                    "edtpagenumber",
+                    "list_item",
+                    "spantotalpage",
+                ),
+            ):
+                return True
+            sc = int(getattr(probe_resp, "status_code", 0) or 0)
+            hdrs = dict(getattr(probe_resp, "headers", {}) or {})
+            ct = str(hdrs.get("Content-Type") or hdrs.get("content-type") or "").lower()
+            if sc == 200 and ("html" in ct or not ct):
+                body_lower = (getattr(probe_resp, "text", "") or "").lower()
+                if any(m in body_lower for m in _INTRAMART_ATTACHMENT_LOGIN_MARKERS):
+                    return True
+            return False
+        finally:
+            if hasattr(probe_resp, "close"):
+                try:
+                    probe_resp.close()
+                except Exception:
+                    pass
+
     def _seed_url_cache_from_db(self, db_path: Path, storage_root: Path) -> Dict[str, str]:
         cache: Dict[str, str] = {}
         with contextlib.closing(_connect_db(db_path)) as conn:
@@ -1724,7 +1942,7 @@ class Part1Crawler:
         with contextlib.closing(_connect_db(db_path)) as conn:
             rows = conn.execute(
                 """
-                SELECT a.*, r.item_code, r.manage_no, r.doc_no
+                SELECT a.*, r.item_code, r.manage_no, r.doc_no, r.doc_status
                 FROM attachments a
                 JOIN catalog_records r ON r.record_uid = a.record_uid
                 WHERE a.subsystem_code = ?
@@ -1742,6 +1960,8 @@ class Part1Crawler:
         has_lm = "remote_last_modified" in row_keys
         has_sha = "sha256" in row_keys
         has_canon = "canonical_uid" in row_keys
+        has_ever = "ever_downloaded" in row_keys
+        has_doc_status = "doc_status" in row_keys
 
         for row in rows:
             status = (row["download_status"] or "").strip()
@@ -1750,6 +1970,10 @@ class Part1Crawler:
             exists_ok = bool(resolved is not None and resolved.is_file())
             if not include_existing_ok and status == "ok" and exists_ok:
                 continue
+            canon_val = (row["canonical_uid"] or "") if has_canon else ""
+            ever_val = int(row["ever_downloaded"] or 0) if has_ever else 0
+            if not ever_val and (status == "ok" or canon_val):
+                ever_val = 1
             items.append(
                 {
                     "att_uid": row["att_uid"],
@@ -1757,12 +1981,14 @@ class Part1Crawler:
                     "item_code": row["item_code"] or "",
                     "manage_no": row["manage_no"] or "",
                     "doc_no": row["doc_no"] or "",
+                    "doc_status": (row["doc_status"] or "") if has_doc_status else "",
                     "original_filename": row["original_filename"] or "",
                     "source_url": row["source_url"] or "",
                     "local_relpath": local_rel,
                     "file_size": row["file_size"],
                     "sha256": (row["sha256"] or "") if has_sha else "",
-                    "canonical_uid": (row["canonical_uid"] or "") if has_canon else "",
+                    "canonical_uid": canon_val,
+                    "ever_downloaded": ever_val,
                     "remote_etag": (row["remote_etag"] or "") if has_etag else "",
                     "remote_last_modified": (row["remote_last_modified"] or "") if has_lm else "",
                     "download_status": status or "pending",
@@ -1891,6 +2117,7 @@ class Part1Crawler:
                         remote_etag = CASE WHEN ? IS NOT NULL THEN ? ELSE remote_etag END,
                         remote_last_modified = CASE WHEN ? IS NOT NULL THEN ? ELSE remote_last_modified END,
                         canonical_uid = CASE WHEN ? IS NOT NULL THEN ? ELSE canonical_uid END,
+                        ever_downloaded = CASE WHEN ? = 'ok' THEN 1 ELSE ever_downloaded END,
                         download_status = ?,
                         http_status = ?,
                         error_message = ?,
@@ -1908,6 +2135,7 @@ class Part1Crawler:
                         remote_last_modified or "",
                         canonical_uid,
                         canonical_uid or "",
+                        download_status,
                         download_status,
                         http_status,
                         error_message,
@@ -2090,57 +2318,157 @@ class Part1Crawler:
         page_num = max(1, int(start_page))
         pages_fetched_this_run = 0
         total_records_fetched = len(state.completed_record_uids)
+        seen_scan_uids: List[str] = []
+        aborted_early = False
+
+        existing_ok_att: Dict[str, sqlite3.Row] = {}
+        existing_ok_by_url: Dict[str, sqlite3.Row] = {}
+        canon_by_url: Dict[str, sqlite3.Row] = {}
+        if preserve_ok_status:
+            with contextlib.closing(_connect_db(db_path)) as conn:
+                ok_rows = conn.execute(
+                    """
+                    SELECT att_uid, source_url, local_relpath, file_size, sha256,
+                           remote_etag, remote_last_modified, canonical_uid,
+                           ever_downloaded, download_status, http_status, downloaded_at
+                    FROM attachments
+                    WHERE subsystem_code = ?
+                      AND (download_status = 'ok' OR ever_downloaded = 1)
+                    ORDER BY CASE WHEN download_status = 'ok' THEN 0 ELSE 1 END,
+                             downloaded_at DESC, att_uid ASC
+                    """,
+                    (SUBSYSTEM_CODE,),
+                ).fetchall()
+                cf_rows = conn.execute(
+                    """
+                    SELECT canonical_uid, canonical_relpath, sha256, size_bytes, etag,
+                           last_modified, primary_url, ever_downloaded, updated_at
+                    FROM canonical_files
+                    WHERE ever_downloaded = 1 AND primary_url != ''
+                    """
+                ).fetchall()
+            for row in ok_rows:
+                existing_ok_att[row["att_uid"]] = row
+                u_norm = encode_attachment_url((row["source_url"] or "").strip())
+                if u_norm:
+                    existing_ok_by_url.setdefault(u_norm, row)
+            for cf in cf_rows:
+                p_u = encode_attachment_url((cf["primary_url"] or "").strip())
+                if p_u:
+                    canon_by_url.setdefault(p_u, cf)
 
         while True:
             if max_pages is not None and pages_fetched_this_run >= max_pages:
+                aborted_early = True
                 break
             if state.total_pages is not None and state.total_pages > 0 and page_num > state.total_pages:
                 break
             if max_records is not None and total_records_fetched >= max_records:
+                aborted_early = True
                 break
 
-            try:
-                self._throttle()
-                resp = self.session.post(
-                    PART1_SEARCH_URL,
-                    data=build_search_payload(page_number=page_num),
-                    timeout=60,
-                    allow_redirects=False,
+            html_text = ""
+            has_search_markers = False
+            for attempt in range(4):
+                try:
+                    self._throttle()
+                    resp = self.session.post(
+                        PART1_SEARCH_URL,
+                        data=build_search_payload(page_number=page_num),
+                        timeout=60,
+                        allow_redirects=False,
+                    )
+                except requests.RequestException as exc:
+                    state.last_error = f"Search page {page_num} request failed: {exc}"
+                    save_crawl_state(state, state_path)
+                    return EXIT_ERROR, state.last_error
+
+                try:
+                    if self._check_response_session_expired(
+                        resp, expected_markers=("tblList", "formVM", "list_item")
+                    ):
+                        state.status = "paused_session_expired"
+                        state.last_error = f"Session expired on search page {page_num}."
+                        save_crawl_state(state, state_path)
+                        counts = self._get_db_counts(db_path, ws["root"])
+                        self._record_crawl_run(
+                            db_path,
+                            {
+                                "run_id": state.run_id,
+                                "started_at": state.started_at,
+                                "finished_at": _utc_now_iso(),
+                                "expected_count": state.expected_count,
+                                "estimated_bytes": state.estimated_bytes,
+                                **counts,
+                                "status": "paused_session_expired",
+                                "notes": state.last_error,
+                            },
+                        )
+                        return EXIT_SESSION_EXPIRED, state.last_error
+
+                    status_code = int(getattr(resp, "status_code", 0) or 0)
+                    if status_code != 200:
+                        state.last_error = f"Unexpected HTTP {status_code} on search page {page_num}."
+                        save_crawl_state(state, state_path)
+                        return EXIT_ERROR, state.last_error
+
+                    html_text = getattr(resp, "text", "") or ""
+                finally:
+                    if hasattr(resp, "close"):
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+
+                stripped_html = html_text.strip()
+                lower_html = stripped_html.lower()
+                has_search_markers = any(
+                    m in lower_html
+                    for m in ("<table", "<tr", "formvm", "doctable", "tbllist", "tblitem", "list_item", "tong so")
                 )
-            except requests.RequestException as exc:
-                state.last_error = f"Search page {page_num} request failed: {exc}"
+                if stripped_html and (len(stripped_html) >= 200 or has_search_markers):
+                    break
+                if attempt < 3:
+                    retry_sleep = max(self.delay, 0.5)
+                    logger.warning(
+                        "Transient short/empty HTTP 200 (len=%d, markers=%s) on Part 1 search page %d; retrying (%d/3) after %.2fs.",
+                        len(stripped_html),
+                        has_search_markers,
+                        page_num,
+                        attempt + 1,
+                        retry_sleep,
+                    )
+                    time.sleep(retry_sleep)
+
+            if not html_text.strip() or (len(html_text.strip()) < 200 and not has_search_markers):
+                aborted_early = True
+                if self._probe_session_expired(PART1_BASE_URL):
+                    state.status = "paused_session_expired"
+                    state.last_error = (
+                        f"Session expired (0-byte/empty HTTP 200 + expired landing probe) on Part 1 page {page_num}."
+                    )
+                    save_crawl_state(state, state_path)
+                    counts = self._get_db_counts(db_path, ws["root"])
+                    self._record_crawl_run(
+                        db_path,
+                        {
+                            "run_id": state.run_id,
+                            "started_at": state.started_at,
+                            "finished_at": _utc_now_iso(),
+                            "expected_count": state.expected_count,
+                            "estimated_bytes": state.estimated_bytes,
+                            **counts,
+                            "status": "paused_session_expired",
+                            "notes": state.last_error,
+                        },
+                    )
+                    return EXIT_SESSION_EXPIRED, state.last_error
+                state.status = "partial_scan"
+                state.last_error = (
+                    f"Empty/markerless HTTP 200 response (len={len(html_text.strip())}) on Part 1 search page {page_num} after 3 retries."
+                )
                 save_crawl_state(state, state_path)
                 return EXIT_ERROR, state.last_error
-
-            if self._check_response_session_expired(
-                resp, expected_markers=("tblList", "formVM", "list_item")
-            ):
-                state.status = "paused_session_expired"
-                state.last_error = f"Session expired on search page {page_num}."
-                save_crawl_state(state, state_path)
-                counts = self._get_db_counts(db_path, ws["root"])
-                self._record_crawl_run(
-                    db_path,
-                    {
-                        "run_id": state.run_id,
-                        "started_at": state.started_at,
-                        "finished_at": _utc_now_iso(),
-                        "expected_count": state.expected_count,
-                        "estimated_bytes": state.estimated_bytes,
-                        **counts,
-                        "status": "paused_session_expired",
-                        "notes": state.last_error,
-                    },
-                )
-                return EXIT_SESSION_EXPIRED, state.last_error
-
-            status_code = int(getattr(resp, "status_code", 0) or 0)
-            if status_code != 200:
-                state.last_error = f"Unexpected HTTP {status_code} on search page {page_num}."
-                save_crawl_state(state, state_path)
-                return EXIT_ERROR, state.last_error
-
-            html_text = resp.text or ""
             raw_page_path = ws["raw_pages"] / f"page_{page_num:04d}.html"
             atomic_write_text(raw_page_path, html_text)
             raw_page_rel = raw_page_path.resolve().relative_to(ws["root"].resolve()).as_posix()
@@ -2157,26 +2485,10 @@ class Part1Crawler:
 
             if page_records:
                 if preserve_ok_status:
-                    # Preserve existing 'ok' attachment status on disk when re-scanning pages
-                    existing_ok: Dict[str, sqlite3.Row] = {}
-                    with contextlib.closing(_connect_db(db_path)) as conn:
-                        ok_rows = conn.execute(
-                            """
-                            SELECT att_uid, local_relpath, file_size, sha256,
-                                   remote_etag, remote_last_modified, canonical_uid, http_status, downloaded_at
-                            FROM attachments
-                            WHERE subsystem_code = ? AND download_status = 'ok' AND local_relpath != ''
-                            """,
-                            (SUBSYSTEM_CODE,),
-                        ).fetchall()
-                    for row in ok_rows:
-                        resolved_ok = _resolve_under_root(ws["root"], row["local_relpath"] or "")
-                        if resolved_ok is not None and resolved_ok.is_file():
-                            existing_ok[row["att_uid"]] = row
-
                     for rec in page_records:
                         rec_uid = rec["record_uid"]
                         for a_idx, att in enumerate(rec.get("attachments") or []):
+                            att_url_norm = encode_attachment_url((att.get("source_url") or "").strip())
                             a_uid = make_attachment_uid(
                                 rec_uid,
                                 source_url=att.get("source_url") or "",
@@ -2184,21 +2496,37 @@ class Part1Crawler:
                                 index=a_idx,
                                 att_uid=att.get("att_uid") or "",
                             )
-                            prev_row = existing_ok.get(a_uid)
+                            prev_row = existing_ok_att.get(a_uid) or (
+                                existing_ok_by_url.get(att_url_norm) if att_url_norm else None
+                            )
                             if prev_row is not None:
-                                att["download_status"] = "ok"
-                                att["local_relpath"] = prev_row["local_relpath"]
+                                att["download_status"] = "ok" if prev_row["download_status"] == "ok" else "ok"
+                                att["ever_downloaded"] = 1
+                                att["local_relpath"] = prev_row["local_relpath"] or ""
                                 att["file_size"] = prev_row["file_size"]
-                                att["sha256"] = prev_row["sha256"]
-                                att["remote_etag"] = prev_row["remote_etag"]
-                                att["remote_last_modified"] = prev_row["remote_last_modified"]
-                                att["canonical_uid"] = prev_row["canonical_uid"]
+                                att["sha256"] = prev_row["sha256"] or ""
+                                att["remote_etag"] = prev_row["remote_etag"] or ""
+                                att["remote_last_modified"] = prev_row["remote_last_modified"] or ""
+                                att["canonical_uid"] = prev_row["canonical_uid"] or ""
                                 att["http_status"] = prev_row["http_status"]
-                                att["downloaded_at"] = prev_row["downloaded_at"]
+                                att["downloaded_at"] = prev_row["downloaded_at"] or ""
+                            elif att_url_norm and att_url_norm in canon_by_url:
+                                cf_row = canon_by_url[att_url_norm]
+                                att["download_status"] = "ok"
+                                att["ever_downloaded"] = 1
+                                att["local_relpath"] = cf_row["canonical_relpath"] or ""
+                                att["file_size"] = cf_row["size_bytes"]
+                                att["sha256"] = cf_row["sha256"] or ""
+                                att["remote_etag"] = cf_row["etag"] or ""
+                                att["remote_last_modified"] = cf_row["last_modified"] or ""
+                                att["canonical_uid"] = cf_row["canonical_uid"] or ""
+                                att["http_status"] = 200
+                                att["downloaded_at"] = cf_row["updated_at"] or ""
 
                 upsert_part1_records(ws["root"], page_records)
                 for rec in page_records:
                     uid = rec["record_uid"]
+                    seen_scan_uids.append(uid)
                     if uid not in state.completed_record_uids:
                         state.completed_record_uids.append(uid)
                 total_records_fetched = len(state.completed_record_uids)
@@ -2213,11 +2541,29 @@ class Part1Crawler:
                 break
             page_num += 1
 
+        has_limit_cap = (max_pages is not None or max_records is not None)
+        if (
+            not aborted_early
+            and not has_limit_cap
+            and start_page <= 1
+            and len(seen_scan_uids) > 0
+        ):
+            inactivated = mark_missing_records_inactive(
+                ws["root"],
+                SUBSYSTEM_CODE,
+                seen_scan_uids,
+                inactive_label="Không còn sử dụng",
+            )
+            if inactivated:
+                logger.info("Marked %d missing Part 1 records as 'Không còn sử dụng'.", inactivated)
+
         # Gather pending attachments & unique URLs from SQLite
         pending_items = self._load_pending_attachments_from_db(db_path, ws["root"])
         unique_urls: List[str] = []
         seen_urls: set[str] = set()
         for item in pending_items:
+            if int(item.get("ever_downloaded") or 0) == 1:
+                continue
             u = encode_attachment_url(item.get("source_url") or "")
             if u and u not in seen_urls:
                 seen_urls.add(u)
@@ -2324,6 +2670,8 @@ class Part1Crawler:
         limit: Optional[int] = None,
         incremental: bool = True,
         include_existing_ok: bool = True,
+        update_file_mode: str = "new_only",
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> Tuple[int, int, int, int, Optional[str]]:
         """Sequentially download/refresh attachments into `shared_files/` Single-Copy Canonical Vault.
 
@@ -2333,10 +2681,16 @@ class Part1Crawler:
         storage_root = ws["root"].resolve()
         state_path = self._state_path(ws)
 
+        effective_mode, effective_inc = _normalize_update_file_mode(
+            update_file_mode, incremental=incremental
+        )
+        selected_uids = _load_redownload_uid_set(redownload_uids)
+        ever_dl_urls = _seed_ever_downloaded_urls(db_path) if effective_inc else set()
+
         seeded_url_to_canon, seeded_sha_to_canon, used_relpaths = _seed_canonical_vault_indexes(
             db_path, storage_root
         )
-        if incremental:
+        if effective_inc:
             url_to_canon = dict(seeded_url_to_canon)
             sha_size_to_canon = dict(seeded_sha_to_canon)
             for k, v in list(state.url_cache.items()):
@@ -2361,7 +2715,7 @@ class Part1Crawler:
                 db_path, storage_root, include_existing_ok=include_existing_ok
             )
         else:
-            # --force-redownload-all: ignore prior URL/SHA caches so every unique URL is re-fetched ONCE
+            # --force-redownload-all / force_all: ignore prior URL/SHA caches so every unique URL is re-fetched ONCE
             url_to_canon = {}
             sha_size_to_canon = {}
             state.url_cache = {}
@@ -2465,6 +2819,18 @@ class Part1Crawler:
                 is_existing_ok = bool(
                     item.get("download_status") == "ok" and item.get("exists_on_disk")
                 )
+                item_cuid = (item.get("canonical_uid") or "").strip()
+                is_uid_selected = bool(
+                    effective_mode == "selective"
+                    and selected_uids
+                    and (att_uid in selected_uids or (item_cuid and item_cuid in selected_uids))
+                )
+                is_ever_dl = bool(
+                    int(item.get("ever_downloaded") or 0) == 1
+                    or item.get("download_status") == "ok"
+                    or (url and url in ever_dl_urls)
+                    or (raw_url and raw_url in ever_dl_urls)
+                )
 
                 if not url:
                     failed_now += 1
@@ -2476,6 +2842,10 @@ class Part1Crawler:
                     )
                     continue
 
+                if (item.get("doc_status") or "").strip() == "Không còn sử dụng" and not is_uid_selected:
+                    skipped_unchanged += 1
+                    continue
+
                 host_lower = (urlsplit(url).hostname or "").lower()
                 is_intramart_host = host_lower == "vdm-intramart"
                 dl_sess = (
@@ -2484,8 +2854,38 @@ class Part1Crawler:
                     else file_sess
                 )
 
-                # Incremental mode on existing 'ok' file on disk: HEAD check once per unique URL
-                if incremental and is_existing_ok:
+                if effective_mode == "selective" and is_uid_selected:
+                    run_hit = run_url_to_canon.get(url) or (
+                        run_url_to_canon.get(raw_url) if raw_url else None
+                    )
+                    if run_hit is not None and _apply_canonical_hit(att_uid, run_hit, url, raw_url):
+                        downloaded_now += 1
+                        cache_hits += 1
+                        continue
+                    url_to_canon.pop(url, None)
+                    state.url_cache.pop(url, None)
+                    if raw_url:
+                        url_to_canon.pop(raw_url, None)
+                        state.url_cache.pop(raw_url, None)
+                elif effective_mode in ("new_only", "selective") and effective_inc:
+                    if is_ever_dl:
+                        if is_existing_ok:
+                            skipped_unchanged += 1
+                            continue
+                        existing_hit = url_to_canon.get(url) or (
+                            url_to_canon.get(raw_url) if raw_url else None
+                        )
+                        if existing_hit is not None and _apply_canonical_hit(
+                            att_uid, existing_hit, url, raw_url
+                        ):
+                            downloaded_now += 1
+                            cache_hits += 1
+                            continue
+                        # Moved off disk with ever_downloaded=1 -> skip without failing or re-downloading
+                        skipped_unchanged += 1
+                        continue
+                elif effective_inc and effective_mode == "check_changed" and is_existing_ok:
+                    # Legacy HEAD freshness check when update_file_mode='check_changed'
                     run_hit = run_url_to_canon.get(url) or (
                         run_url_to_canon.get(raw_url) if raw_url else None
                     )
@@ -2569,7 +2969,11 @@ class Part1Crawler:
                         sha_size_to_canon.pop((old_sha, int(stored_size)), None)
 
                 # Tier 1: Normalized URL hit (0ms, 0 sleep, 0 hardlink/copy)
-                tier1_map = url_to_canon if incremental else run_url_to_canon
+                tier1_map = (
+                    run_url_to_canon
+                    if (not effective_inc or is_uid_selected)
+                    else url_to_canon
+                )
                 tier1_hit = tier1_map.get(url) or (tier1_map.get(raw_url) if raw_url else None)
                 if tier1_hit is not None and _apply_canonical_hit(att_uid, tier1_hit, url, raw_url):
                     downloaded_now += 1
@@ -2656,11 +3060,13 @@ class Part1Crawler:
                         continue
 
                     content_type = lowered_hdrs.get("content-type", "").lower()
-                    if is_intramart_host and "text/html" in content_type:
+                    if is_intramart_host and ("html" in content_type or "text/plain" in content_type):
                         body_lower = (getattr(resp, "text", "") or "").lower()
-                        if any(marker in body_lower for marker in _STRONG_INTRAMART_LOGIN_MARKERS):
+                        if any(marker in body_lower for marker in _INTRAMART_ATTACHMENT_LOGIN_MARKERS) or (
+                            not body_lower.strip() and self._probe_session_expired(PART1_BASE_URL)
+                        ):
                             state.status = "paused_session_expired"
-                            state.last_error = f"Session expired (login HTML returned) on {url}"
+                            state.last_error = f"Session expired (login HTML) on {url}"
                             state.pending_items = all_items[idx:]
                             save_crawl_state(state, state_path)
                             counts = self._get_db_counts(db_path, storage_root)
@@ -2678,6 +3084,31 @@ class Part1Crawler:
                                 },
                             )
                             return EXIT_SESSION_EXPIRED, downloaded_now, failed_now, skipped_unchanged, state.last_error
+
+                    if (
+                        is_intramart_host
+                        and lowered_hdrs.get("content-length", "") == "0"
+                        and self._probe_session_expired(PART1_BASE_URL)
+                    ):
+                        state.status = "paused_session_expired"
+                        state.last_error = f"Session expired (0-byte response + expired landing probe) on {url}"
+                        state.pending_items = all_items[idx:]
+                        save_crawl_state(state, state_path)
+                        counts = self._get_db_counts(db_path, storage_root)
+                        self._record_crawl_run(
+                            db_path,
+                            {
+                                "run_id": state.run_id,
+                                "started_at": state.started_at,
+                                "finished_at": _utc_now_iso(),
+                                "expected_count": state.expected_count,
+                                "estimated_bytes": state.estimated_bytes,
+                                **counts,
+                                "status": "paused_session_expired",
+                                "notes": state.last_error,
+                            },
+                        )
+                        return EXIT_SESSION_EXPIRED, downloaded_now, failed_now, skipped_unchanged, state.last_error
 
                     try:
                         tmp_part_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2723,6 +3154,32 @@ class Part1Crawler:
                         except Exception:
                             pass
 
+                if is_intramart_host and total_written == 0 and self._probe_session_expired(PART1_BASE_URL):
+                    if tmp_part_path.exists():
+                        try:
+                            tmp_part_path.unlink()
+                        except OSError:
+                            pass
+                    state.status = "paused_session_expired"
+                    state.last_error = f"Session expired (0-byte streamed HTTP 200 + expired landing probe) on {url}"
+                    state.pending_items = all_items[idx:]
+                    save_crawl_state(state, state_path)
+                    counts = self._get_db_counts(db_path, storage_root)
+                    self._record_crawl_run(
+                        db_path,
+                        {
+                            "run_id": state.run_id,
+                            "started_at": state.started_at,
+                            "finished_at": _utc_now_iso(),
+                            "expected_count": state.expected_count,
+                            "estimated_bytes": state.estimated_bytes,
+                            **counts,
+                            "status": "paused_session_expired",
+                            "notes": state.last_error,
+                        },
+                    )
+                    return EXIT_SESSION_EXPIRED, downloaded_now, failed_now, skipped_unchanged, state.last_error
+
                 sha256_val = hasher.hexdigest()
                 try:
                     cuid, target_rel = _commit_tmp_to_canonical_vault(
@@ -2739,7 +3196,7 @@ class Part1Crawler:
                         last_modified=resp_lm,
                         sha_size_to_canon=sha_size_to_canon,
                         used_relpaths=used_relpaths,
-                        reuse_relpath=(item.get("local_relpath") or "") if (is_existing_ok or not incremental) else "",
+                        reuse_relpath=(item.get("local_relpath") or "") if (is_existing_ok or not effective_inc or is_uid_selected) else "",
                     )
                 except Exception as exc:
                     if tmp_part_path.exists():
@@ -2767,10 +3224,12 @@ class Part1Crawler:
                 }
                 url_to_canon[url] = canon_entry
                 run_url_to_canon[url] = canon_entry
+                ever_dl_urls.add(url)
                 state.url_cache[url] = target_rel
                 if raw_url:
                     url_to_canon[raw_url] = canon_entry
                     run_url_to_canon[raw_url] = canon_entry
+                    ever_dl_urls.add(raw_url)
                     state.url_cache[raw_url] = target_rel
                 if url in head_cache:
                     head_cache[url]["etag"] = resp_etag
@@ -3277,6 +3736,8 @@ class Part1Crawler:
         skip_bom: bool = False,
         skip_equip: bool = False,
         incremental: Optional[bool] = None,
+        update_file_mode: Optional[str] = None,
+        redownload_uids: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Execute a Part 1 pipeline mode: check, reconcile, reparse, scan-pages, crawl, update, resume, crawl-bom, crawl-equip."""
         mode_norm = (mode or "crawl").strip().lower()
@@ -3294,7 +3755,17 @@ class Part1Crawler:
         if mode_norm not in valid_modes:
             raise ValueError(f"Unsupported mode {mode!r}; expected one of {valid_modes}")
 
-        effective_incremental = self.incremental if incremental is None else bool(incremental)
+        raw_inc = self.incremental if incremental is None else bool(incremental)
+        raw_ufm = update_file_mode if update_file_mode is not None else self.update_file_mode
+        effective_update_mode, effective_incremental = _normalize_update_file_mode(
+            raw_ufm,
+            incremental=raw_inc,
+        )
+        effective_redownload_uids = sorted(
+            _load_redownload_uid_set(
+                redownload_uids if redownload_uids is not None else self.redownload_uids
+            )
+        )
 
         if mode_norm == "check":
             ws = ensure_part1_workspace(self.storage_dir)
@@ -3554,7 +4025,13 @@ class Part1Crawler:
             state=state,
             limit=limit,
             incremental=effective_incremental,
-            include_existing_ok=(mode_norm == "update" or not effective_incremental),
+            include_existing_ok=(
+                mode_norm == "update"
+                or not effective_incremental
+                or effective_update_mode in ("selective", "force_all")
+            ),
+            update_file_mode=effective_update_mode,
+            redownload_uids=effective_redownload_uids,
         )
         if dl_rc != EXIT_OK:
             export_res = export_part1_outputs(ws["root"])
@@ -3572,6 +4049,7 @@ class Part1Crawler:
                 "run_failed": dl_failed,
                 "skipped_unchanged": skipped_unchanged,
                 "incremental": effective_incremental,
+                "update_file_mode": effective_update_mode,
                 "last_error": dl_err or "",
                 **counts,
                 "exports": {
@@ -3653,8 +4131,8 @@ class Part1Crawler:
                 "failed_files": counts["failed_files"],
                 "status": state.status,
                 "notes": (
-                    f"incremental={effective_incremental}; run_downloaded={dl_ok}; "
-                    f"skipped_unchanged={skipped_unchanged}; run_failed={dl_failed}; "
+                    f"incremental={effective_incremental}; update_file_mode={effective_update_mode}; "
+                    f"run_downloaded={dl_ok}; skipped_unchanged={skipped_unchanged}; run_failed={dl_failed}; "
                     f"bom={bom_upserted}; equip={equip_upserted}"
                 ),
             },
@@ -3674,6 +4152,7 @@ class Part1Crawler:
             "run_failed": dl_failed,
             "skipped_unchanged": skipped_unchanged,
             "incremental": effective_incremental,
+            "update_file_mode": effective_update_mode,
             "bom_upserted": bom_upserted,
             "equipment_upserted": equip_upserted,
             "last_error": dl_err or "",
@@ -3799,6 +4278,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Disable incremental mode and re-download all attachments from scratch",
     )
+    parser.add_argument(
+        "--update-file-mode",
+        choices=("new_only", "selective", "force_all"),
+        default="new_only",
+        help="Update file strategy: new_only (default), selective (--redownload-uids), or force_all",
+    )
+    parser.add_argument(
+        "--redownload-uids",
+        default="",
+        help="Comma-separated canonical_uid or att_uid values to re-download in selective mode",
+    )
+    parser.add_argument(
+        "--redownload-uids-file",
+        default="",
+        help="Path to JSON list or newline-separated file of canonical_uid / att_uid values",
+    )
 
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -3816,13 +4311,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
             return EXIT_ERROR
 
-    incremental_flag = not bool(args.force_redownload_all)
+    effective_update_mode, incremental_flag = _normalize_update_file_mode(
+        args.update_file_mode,
+        incremental=None,
+        force_redownload_all=bool(args.force_redownload_all),
+    )
+    selected_uids = sorted(
+        _load_redownload_uid_set(
+            redownload_uids=args.redownload_uids,
+            redownload_uids_file=args.redownload_uids_file or None,
+        )
+    )
     crawler = Part1Crawler(
         storage_dir=Path(args.storage_dir),
         delay=args.delay,
         session=session,
         min_free_gb=args.min_free_gb,
         incremental=incremental_flag,
+        update_file_mode=effective_update_mode,
+        redownload_uids=selected_uids,
     )
     result = crawler.run(
         mode=args.mode,
@@ -3832,6 +4339,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skip_bom=bool(args.skip_bom),
         skip_equip=bool(args.skip_equip),
         incremental=incremental_flag,
+        update_file_mode=effective_update_mode,
+        redownload_uids=selected_uids,
     )
     print(json.dumps(_serialize_cli_result(result), ensure_ascii=False, indent=2))
     return int(result.get("exit_code", EXIT_OK))
