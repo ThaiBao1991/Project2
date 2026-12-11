@@ -98,5 +98,24 @@
   - **Phần 5, 6, 7, 9, 10 & `cross_links`:** Chuẩn hóa vòng đời `2,243` dòng Phần 5 (`207 -> 0` dòng `Không sử dụng` bị gắn active + xóa `152` link ẩn), khôi phục đủ **`6,803` dòng `Tình trạng` Phần 6** từ HTML comment, xóa `2` dòng giả Phần 7 (`29,957 -> 29,955` hồ sơ), chuẩn hóa đủ `587` dòng Phần 9 (`-8,803` link mirror trùng) & `563` dòng Phần 10, nâng `cross_links` sạch lên **`166,141`** (`-15,246` token nhiễu, `+56,495` liên kết motor từ `Code bản vẽ chung`).
 - **Biên dịch & Kiểm thử tự động:** `python -m py_compile` đạt `100%` trên cả 7 module; `run_offline_lookup.bat` tích hợp `--auto-if-needed` (`< 50ms`); bộ kiểm thử `unittest` đạt **`65 / 65` bài test PASS (`OK` trong `85.35s`)**.
 
+---
+
+## 2026-12-10 — Cập nhật & Đồng bộ Rule Toàn Cục + Công cụ Đóng gói Backup Tệp Điều Khiển
+
+### Đã hoàn thành
+- **Cập nhật & đồng bộ Rules (`GravityCode/SKILL_RULE/rules/` -> toàn hệ thống):**
+  - Sửa `workflow_rules.md`: Bổ sung quy tắc **Zero-PowerShell / EDR-Safe Execution** trên máy trạm doanh nghiệp (hạn chế gọi trực tiếp `powershell.exe`) và quy tắc **Backup theo yêu cầu**.
+  - Tạo mới `project_backup_rules.md`: Chuẩn hóa danh sách tệp điều khiển được backup (`*.py`, `*.bat`, `*.md`, `docs/`, `tests/`, config không chứa secret) và danh sách loại trừ tuyệt đối (dữ liệu nguồn gốc trên `D:\Intramart_TaiLieuChiThiSX`, `output_export/`, `__pycache__/`, `backup/`, `*.sqlite*`, `*.bak`, cookie/secret).
+  - Chạy `sync_skills_rules.py --push-all`: Đồng bộ đồng nhất **30 Skills | 12 Rules** giữa `GravityCode/SKILL_RULE`, `Project 2/SettingAILocal`, `~/.gemini/config` (Global) và tất cả thư mục `.agents/`.
+- **Công cụ Backup tái sử dụng trong `IntramartForTB/`:**
+  - **[NEW] `backup_control_files.py` & `run_backup.bat`**: Tự động gom các tệp điều khiển, ghi kèm `backup_manifest.json` (SHA-256 từng tệp), đóng gói `.zip` vào `IntramartForTB/backup/` và tự kiểm tra `ZipFile.testzip()` + khớp SHA-256 từng tệp.
+  - **[NEW] `tests/test_backup_control_files.py`**: Kiểm thử tự động xác nhận đóng gói đúng tệp điều khiển và loại trừ hoàn toàn `output_export/`, `__pycache__/`, `backup/`, `.env`, `cookies.json`, `*.sqlite*`, `*.bak`.
+
+### Kết quả kiểm chứng thực tế
+- `python -m py_compile backup_control_files.py`: `PASS`.
+- `python -m unittest tests.test_backup_control_files`: **`1 / 1` test PASS (`0.214s`)**.
+- Đóng gói thực tế qua `run_backup.bat`: **`backup/IntramartForTB_backup_20261210_110218.zip`** gồm **19 tệp điều khiển** (`1,508,270 bytes` $\rightarrow$ `307,653 bytes` nén, `verified: true`, `0` dữ liệu nguồn từ ổ `D:\` hay `output_export/`).
+
+
 
 

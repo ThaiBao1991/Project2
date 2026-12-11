@@ -1,6 +1,11 @@
 {
 	"folders": [
 		{
+			"name": "Split_File",
+			"path": "../Python Tutorial/Python Project/MyApp/Split_File"
+		},
+		{
+			"name": "SendEmailToCustomer",
 			"path": "SendEmailToCustomer"
 		}
 	],
