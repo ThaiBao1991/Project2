@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "~/Desktop/Project/Python/Python MyWork/SharedAIHub/skills",
+      "exclude": [
+        "^\\.system$"
+      ]
+    }
+  ]
+}

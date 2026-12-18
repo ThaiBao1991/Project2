@@ -1,0 +1,17 @@
+{
+  "appearance_mode": "Dark",
+  "window_geometry": "960x760+104+104",
+  "last_split_output": "",
+  "last_folder_output": "",
+  "last_merge_output": "",
+  "split_size_value": "45",
+  "split_size_unit": "MB",
+  "split_sha256": true,
+  "folder_mode": "independent_zips",
+  "folder_size_value": "100",
+  "folder_size_unit": "MB",
+  "folder_compression": "Cân bằng (Deflate)",
+  "folder_sha256": true,
+  "verify_sha256": true,
+  "delete_parts_after_merge": false
+}

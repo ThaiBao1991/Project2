@@ -1,0 +1,544 @@
+{
+  "title": "Nhân viên Nghiệp vụ Chất lượng | CADIVI Miền Trung",
+  "company": "Nhà máy CADIVI Miền Trung",
+  "level": "Junior",
+  "category": "QA",
+  "overview": {
+    "summary": "Giáo trình QA riêng V3: 7 học phần, 28 bài, 54 câu hỏi, 10 tình huống lỗi QA/Lab và 1 vụ việc xuyên suốt; học offline ở các tab Dòng chảy, Giáo trình và Tài liệu. Tin ghi 13–15 triệu đồng/tháng dự kiến và hạn 27/12/2026; chưa xác minh còn nhận hồ sơ, lương cố định, BHXH, thưởng, lịch thứ Bảy hay OT. Trang giới thiệu nhà máy tại Đường số 2, KCN Hòa Cầm, Cẩm Lệ, Đà Nẵng; địa chỉ đăng ký pháp lý chưa kiểm trong hồ sơ này. Bằng ĐH Cơ khí Chế tạo máy đáp ứng nhóm ngành kỹ thuật và cấp bằng theo mô tả. Đây là vị trí nhân viên QA hệ thống, khác vị trí OE và khác cấp nhóm trưởng QC hiện tại.",
+    "mission": "Biên soạn và kiểm soát tài liệu QMS; chuẩn hóa thử nghiệm; phân tích lỗi/COPQ; theo dõi khắc phục audit và khiếu nại. Tập trung các đầu ra: WI và biểu mẫu kiểm soát; KPI/COPQ; biên bản audit; NCR/CAPA; báo cáo khiếu nại.",
+    "work_mode": "Onsite, toàn thời gian; hỏi số ngày làm và OT."
+  },
+  "skills_matrix": {
+    "must_have": [
+      "JD: Cao đẳng/Đại học ngành kỹ thuật, chất lượng hoặc liên quan; ĐH Cơ khí Chế tạo máy phù hợp.",
+      "JD: kiến thức hệ thống chất lượng và ISO; cần ôn 7.5, 8.7, 9.2, 10.2 và luyện chứng từ.",
+      "JD: Excel, Word, PowerPoint; OGP và báo cáo là minh chứng dữ liệu, cần tự kiểm trình độ Word/PowerPoint.",
+      "JD: phối hợp liên phòng ban; chuẩn bị ví dụ đúng phạm vi nhóm trưởng kiểm tra."
+    ],
+    "nice_to_have": [
+      "Đo kiểm quang học, SOP đo, phân tích thời gian, chuẩn hóa đồ gá.",
+      "Bổ sung thực hành: đánh giá nội bộ, theo dõi CAPA, khiếu nại, COPQ, phép thử cáp."
+    ],
+    "tools": [
+      "Excel/Pivot/Power Query",
+      "Word: WI, audit, NCR",
+      "PowerPoint: báo cáo chất lượng",
+      "OGP, Canon INEX, KEYENCE IM-X1540 (kinh nghiệm chuyển giao)"
+    ],
+    "soft_skills": [
+      "Cẩn thận và truy vết bằng chứng",
+      "Phối hợp sản xuất/QC/QA; xác định ai giữ/nhả lô",
+      "Báo cáo có chủ việc, mốc thời gian và kiểm hiệu lực"
+    ]
+  },
+  "roadmap": [
+    {
+      "phase": "Ngày 1–2 | ISO và kiểm soát tài liệu",
+      "goals": [
+        "Phân biệt quy trình, hướng dẫn, biểu mẫu trống và hồ sơ đã điền; học ISO 9001 theo luồng công việc"
+      ],
+      "action_items": [
+        "Soạn một WI thử đo đường kính dây có mã, mức sửa đổi, phạm vi, trách nhiệm, tiêu chí và cách xử trí",
+        "Tạo danh mục WI/biểu mẫu với người soạn–duyệt, ngày hiệu lực, nơi dùng, lịch sử sửa và thu hồi bản lỗi thời",
+        "Giải thích điều khoản 7.5 bằng ví dụ kiểm phiên bản ở hai trạm; chuẩn bị 2 bằng chứng"
+      ]
+    },
+    {
+      "phase": "Ngày 3–4 | Dữ liệu và báo cáo chất lượng",
+      "goals": [
+        "Đọc luồng kéo dây → bện → bọc → thử → đóng gói như sơ đồ minh họa, không coi là quy trình CADIVI đã xác minh"
+      ],
+      "action_items": [
+        "Tạo CTQ và kế hoạch mẫu: công đoạn, phép thử, bản tiêu chuẩn áp dụng, giới hạn, tần suất, phản ứng, người quyết định",
+        "Dùng workbook giả lập: đánh dấu PASS/OOT/DATA_ERROR, truy vết lot–máy–ca, tính tỷ lệ và vẽ Pareto",
+        "Tách chi phí hỏng nội bộ và bên ngoài; loại tính trùng rework và scrap; hỏi cách nhà máy định nghĩa KSP KH"
+      ]
+    },
+    {
+      "phase": "Ngày 5–6 | Khiếu nại, NCR và CAPA",
+      "goals": [
+        "Tách hành động ngăn lỗi lọt, xử lý lô, phân tích nguyên nhân và phòng tái diễn"
+      ],
+      "action_items": [
+        "Viết NCR cho lô có đường kính vượt giới hạn; giữ lô theo quyền được giao, mở rộng phạm vi theo traceability",
+        "Lập 5 Why + bằng chứng đối chiếu, phân biệt nguyên nhân phát sinh và nguyên nhân không phát hiện",
+        "Soạn phản hồi khách hàng có mốc cập nhật, người phụ trách và dữ liệu cần xin, chưa tuyên bố nguyên nhân khi chưa xác minh"
+      ]
+    },
+    {
+      "phase": "Ngày 7 | Audit và phỏng vấn thử",
+      "goals": [
+        "Thực hành audit theo mẫu và tóm tắt kết quả; không tự nhận đã làm auditor"
+      ],
+      "action_items": [
+        "Audit thử 1 quy trình: tiêu chí, bằng chứng, phát hiện, thời hạn, theo dõi hiệu lực",
+        "Tạo tóm tắt một trang hoặc 3 slide: xu hướng, điểm bất thường, hành động",
+        "Tập nói 90 giây về OGP, INEX và hướng dẫn đo; nói rõ phần trực tiếp làm, dữ liệu giả dùng để luyện"
+      ]
+    },
+    {
+      "phase": "30–60–90 ngày | Nếu nhận việc",
+      "goals": [
+        "30 ngày hiểu người duyệt, tiêu chuẩn áp dụng và báo cáo; 60 ngày phụ trách nhóm việc được giao; 90 ngày theo dõi một cải tiến có đo hiệu lực"
+      ],
+      "action_items": [
+        "Đi theo một lô từ sản xuất đến bàn giao, xem bản ghi kiểm soát, chốt quy tắc dừng/nhả lô",
+        "Đối chiếu danh mục tài liệu và hồ sơ; triển khai một báo cáo thử dưới người phụ trách",
+        "Theo SLA nội bộ cho một CAPA và báo cáo hiệu lực, chỉ thay WI sau phê duyệt"
+      ]
+    }
+  ],
+  "resources": {
+    "official_docs": [
+      {
+        "name": "JD vị trí QA Hòa Cầm",
+        "url": "https://danang43.edu.vn/viec-lam/nhan-vien-nghiep-vu-chat-luong-17024.html",
+        "desc": "Nguồn mô tả 4 nhóm nhiệm vụ; chưa xác minh nhận hồ sơ hay chính sách tuyển."
+      },
+      {
+        "name": "ISO 9001:2026, bản hiện hành",
+        "url": "https://www.iso.org/standard/9001",
+        "desc": "ISO công bố bản 2026 thay bản 2015. Kiểm phạm vi chứng nhận và kế hoạch chuyển đổi tại nhà máy."
+      },
+      {
+        "name": "ISO 9001:2015, bản đã được thay",
+        "url": "https://www.iso.org/standard/62085.html",
+        "desc": "Nguồn so sánh với hồ sơ cũ; không gọi là chuẩn hiện hành."
+      },
+      {
+        "name": "Hướng dẫn đánh giá hệ thống | ISO",
+        "url": "https://www.iso.org/standard/70017.html",
+        "desc": "Tra trạng thái phiên bản trên ISO trước khi sử dụng; học cách lập kế hoạch và thu bằng chứng."
+      },
+      {
+        "name": "Xử lý khiếu nại | ISO 10002",
+        "url": "https://www.iso.org/standard/71580.html",
+        "desc": "Hướng dẫn quản lý khiếu nại; không thay quy trình/SLA thực tế."
+      },
+      {
+        "name": "Catalogue nhóm cáp hạ thế | CADIVI",
+        "url": "https://cadivi.vn/vn/day-va-cap-dien-luc-ha-the.html",
+        "desc": "Đọc cấu tạo và họ sản phẩm công bố. Không suy từ catalogue sang phạm vi line Hòa Cầm."
+      },
+      {
+        "name": "IEC 60228:2023 | Ruột dẫn",
+        "url": "https://webstore.iec.ch/en/publication/71891",
+        "desc": "Phạm vi chính thức của ruột dẫn và giá trị điện trở. Tài liệu học không sao chép các bảng chuẩn."
+      },
+      {
+        "name": "Gauge R&R | NIST",
+        "url": "https://www.itl.nist.gov/div898/handbook/mpc/section4/mpc4.htm",
+        "desc": "Nguồn kỹ thuật phân biệt các thành phần biến động của hệ thống đo."
+      },
+      {
+        "name": "JCGM 106 | BIPM",
+        "url": "https://www.bipm.org/en/committees/jc/jcgm/publications",
+        "desc": "Tra hướng dẫn về vai trò độ không đảm bảo trong đánh giá phù hợp."
+      },
+      {
+        "name": "PivotTable | Microsoft",
+        "url": "https://support.microsoft.com/en-us/excel/get-started/create-a-pivottable-to-analyze-worksheet-data",
+        "desc": "Nguồn thao tác phân nhóm dữ liệu và tổng hợp báo cáo."
+      }
+    ],
+    "books": [],
+    "search_keywords": [
+      "ISO 9001 documented information 7.5",
+      "internal audit evidence corrective action",
+      "IEC 60228 conductor resistance",
+      "co phieu truy xuat lot COPQ Pareto"
+    ]
+  },
+  "interview_prep": [
+    {
+      "question": "QC và QA hệ thống khác nhau thế nào?",
+      "key_points": "Kiểm phẩm để phát hiện sai; QA tạo kiểm soát thông qua quy trình, tài liệu, bằng chứng và cải tiến. Nối ví dụ hướng dẫn đo với quản lý phiên bản.",
+      "type": "Concept",
+      "id": "q_1",
+      "category": "QMS"
+    },
+    {
+      "question": "Làm sao kiểm soát WI/biểu mẫu ở hai trạm?",
+      "key_points": "Mã/phiên bản, soát xét và phê duyệt, phát hành đúng chỗ, hướng dẫn người dùng và thu hồi bản cũ; lấy mẫu tại điểm sử dụng.",
+      "type": "Concept",
+      "id": "q_2",
+      "category": "QMS"
+    },
+    {
+      "question": "ISO 9001: đọc yêu cầu tài liệu, đầu ra lỗi, audit và khắc phục theo bản nào?",
+      "key_points": "ISO công bố bản 2026 thay bản 2015. Hỏi nhà máy dùng bản nào và đang chuyển đổi ra sao. 7.5/8.7/9.2/10.2 là tham chiếu bản 2015, không áp số sang bản mới.",
+      "type": "Concept",
+      "id": "q_3",
+      "category": "QMS"
+    },
+    {
+      "question": "Điện trở ruột dẫn cao bất thường: kiểm gì trước?",
+      "key_points": "Giữ kết quả và lô liên quan; so đúng tiêu chuẩn/mã hàng, xác nhận thiết bị, chiều dài/nhiệt độ theo phương pháp, đối chiếu máy/ca/vật liệu; không tự nhả lô.",
+      "type": "Scenario",
+      "id": "q_4",
+      "category": "Cáp & kiểm tra"
+    },
+    {
+      "question": "Kết quả 10,06 nếu giới hạn giả lập 9,95–10,05?",
+      "key_points": "OOT với quy tắc lớp học; giữ raw, xác nhận đơn vị/cấu hình, xem độ không đảm bảo và quy tắc chấp nhận nếu áp dụng; không đo tới khi đạt.",
+      "type": "Scenario",
+      "id": "q_5",
+      "category": "Đo & dữ liệu"
+    },
+    {
+      "question": "Báo cáo tỷ lệ lỗi thế nào khi sản lượng biến động?",
+      "key_points": "Lỗi/số đơn vị kiểm hợp lệ, phân tầng ca/máy, báo mẫu thiếu riêng và so điều kiện như nhau; Pareto số sự kiện, không nhất thiết tỷ lệ.",
+      "type": "Scenario",
+      "id": "q_6",
+      "category": "Đo & dữ liệu"
+    },
+    {
+      "question": "COPQ khác tổng chi phí chất lượng ra sao?",
+      "key_points": "Tập trung tổn thất do chất lượng kém như phế, làm lại và trả hàng. Xác nhận phương pháp tiền tệ và loại tính trùng; không coi giờ giải phóng là tiền mặt.",
+      "type": "Scenario",
+      "id": "q_7",
+      "category": "NCR & CAPA"
+    },
+    {
+      "question": "Khiếu nại giao nhầm nhãn cuộn: phản hồi gì trong buổi đầu?",
+      "key_points": "Xác nhận tiếp nhận, lấy mã lô/ảnh/mẫu, khoanh phạm vi, cách ly theo quyền, thông báo mốc cập nhật; chưa kết luận nguyên nhân.",
+      "type": "Scenario",
+      "id": "q_8",
+      "category": "Audit & khách hàng"
+    },
+    {
+      "question": "Nguyên nhân phát sinh và lọt lỗi có thể khác gì?",
+      "key_points": "Một lỗi in nhãn có thể do mẫu in sai, lọt lỗi do không đối chiếu theo mã lô. Mỗi giả thuyết cần bằng chứng và hành động riêng.",
+      "type": "Scenario",
+      "id": "q_9",
+      "category": "NCR & CAPA"
+    },
+    {
+      "question": "Làm sao đóng CAPA sau audit?",
+      "key_points": "Chốt tiêu chí, bằng chứng, người phụ trách, hạn, kiểm hiệu lực qua số lô/kỳ đã thống nhất và lưu hồ sơ; xong đào tạo chưa đủ.",
+      "type": "Scenario",
+      "id": "q_10",
+      "category": "Audit & khách hàng"
+    },
+    {
+      "question": "Kể cải tiến INEX bằng số liệu nào?",
+      "key_points": "60 → 30 giây/hạng mục, 1 → 16 mẫu/lượt gá là số riêng; nói cách bấm giờ, thay đồ gá và hướng dẫn. Không nói cắt người, 16× sản lượng hay tiền tiết kiệm chưa xác nhận.",
+      "type": "Thực tế",
+      "id": "q_11",
+      "category": "Thực hành"
+    },
+    {
+      "question": "Anh đã trực tiếp audit ISO hoặc xử lý khiếu nại đầu-cuối chưa?",
+      "key_points": "Trả lời đúng phạm vi hồ sơ 14/12/2026: đã làm giám tra viên nội bộ (Internal Audit), đối ứng giám tra khách hàng, quản lý tổ hiệu chuẩn/cân chỉnh thiết bị đo và đào tạo tại Mabuchi, có chứng nhận đào tạo ISO/IEC 17025 (2026), từng làm truy xuất mã vạch RE7 và thống kê lỗi Auto tại Fujikura, đồng thời tự động hóa báo cáo khách hàng định kỳ (3 ngày → 2 giờ/tháng) và nhập liệu OGP (120 → 15 phút/ngày). Phần chưa trực tiếp sở hữu như đóng CAPA hệ thống hay xử lý khiếu nại sản phẩm cáp đầu-cuối thì nêu thẳng thắn và trình bày bài luyện NCR/CAPA R-033.",
+      "type": "Thực tế",
+      "id": "q_12",
+      "category": "Thực hành"
+    },
+    {
+      "id": "qa_iv_QA01-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "Ca B có một số đo vượt giới hạn và kho đang chờ. Viết 4 việc trong 15 phút đầu, kèm người nhận từng thông tin.",
+      "key_points": "Lưu giá trị gốc và mã mẫu; báo người có quyền đưa lô vào HOLD; thông báo sản xuất, kho và trưởng QA; khoanh vùng bằng truy xuất, không tự ký giấy xuất. Đầu ra: log thời điểm, người quyết định và nơi cách ly."
+    },
+    {
+      "id": "qa_iv_QA01-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "Lập dòng kiểm tài liệu cho ISO 9001, tiêu chuẩn sản phẩm và hướng dẫn thử. Bạn hỏi ai và cần bằng chứng gì để dùng đúng bản?",
+      "key_points": "Hỏi quản lý QMS/đầu mối tiêu chuẩn, yêu cầu phạm vi chứng nhận, bản kiểm soát có hiệu lực và danh mục tài liệu ngoài. Ghi phiên bản, người sở hữu, ngày kiểm, ngày hiệu lực. Không học thuộc điều khoản từ bản trên mạng."
+    },
+    {
+      "id": "qa_iv_QA01-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "Soạn WI đo đường kính dây giả lập cho hai ca. Mẫu biểu phải trả lời được ai đo, dụng cụ nào, phiên bản nào và lô nào.",
+      "key_points": "WI có mục đích/phạm vi, trách nhiệm, phương tiện, mẫu, cách ghi số gốc, giới hạn theo bản vẽ kiểm soát, bước HOLD/báo. Form có thiết bị, hạn hiệu chuẩn, lot/reel, vị trí đo, đơn vị, kết quả, người kiểm/duyệt. Đừng điền giới hạn từ tin tuyển dụng."
+    },
+    {
+      "id": "qa_iv_QA01-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "WI R02 áp dụng từ lô L2603 nhưng trạm B vẫn treo R01, và lô L2603 đã kiểm. Viết kế hoạch ngăn lỗi lọt và xác minh ảnh hưởng.",
+      "key_points": "Ngăn dùng R01, giữ lô nghi ngờ theo thẩm quyền, rà đâu đã dùng sai bản, so sự khác biệt R01/R02 và làm lại các kiểm bắt buộc nếu được phê duyệt. Lưu lịch sử thay đổi; kiểm lại ca B và bản điện tử sau phát hành."
+    },
+    {
+      "id": "qa_iv_QA02-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "Dùng catalogue công khai chọn một dây dân dụng và một cáp hạ thế. Lập bảng mã, cấu tạo, điện áp danh định, tài liệu viện dẫn, dòng còn trống.",
+      "key_points": "Đầu ra ghi nguồn/bản/ngày xem và phân biệt 3 nhóm thông tin: có trong catalogue, phải tra tiêu chuẩn, phải hỏi nhà máy. Không tự điền quy cách mà catalogue không nêu."
+    },
+    {
+      "id": "qa_iv_QA02-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "Lập 5 dòng kiểm soát từ vật tư đến xuất cho reel D24-A217. Kèm một đặc tính điện, một đặc tính kích thước và một đặc tính truy xuất.",
+      "key_points": "Ví dụ: chứng từ vật tư, kích thước/mức bề mặt trung gian, kiểm phù hợp thông số điện theo phương pháp duyệt, dấu/nhãn, đối chiếu kết quả cuối và phê duyệt xuất. Không dùng tần suất giả định làm yêu cầu thật."
+    },
+    {
+      "id": "qa_iv_QA02-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "Báo cáo có kết quả điện trở tăng trên một ca. Chọn 5 trường đầu tiên cần lấy, không thao tác thiết bị.",
+      "key_points": "Mã hàng và lớp ruột dẫn; giới hạn/bản tiêu chuẩn; thiết bị và hiệu lực xác nhận; chiều dài mẫu/điều kiện nhiệt độ theo phương pháp; kết quả gốc, mã lô và người thử. Nếu phương pháp không rõ, phân loại chưa đủ dữ liệu, không hiệu chỉnh tùy ý."
+    },
+    {
+      "id": "qa_iv_QA02-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "R-033 và R-034 cùng từ lô bán thành phẩm V17; R-035 dùng V18 nhưng chung máy sau đổi mã. Khi khách báo R-033 có lỗi, lập phạm vi tạm giữ.",
+      "key_points": "Kiểm giữ R-034 trước theo quan hệ vật tư; xem thời điểm đổi mã, vệ sinh/thiết lập máy và bằng chứng của R-035 trước quyết định. Nếu R-033 đã xuất, xác định đơn/khách/số lượng bị ảnh hưởng. Lưu giả định, ai duyệt thu hẹp phạm vi."
+    },
+    {
+      "id": "qa_iv_QA03-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Thiết bị hết hạn hôm qua, 12 cuộn đã kiểm sáng nay. Lập quyết định dữ liệu và lô.",
+      "key_points": "Không xóa hồ sơ. Cô lập kết quả/thiết bị, kiểm từ lần đo tin cậy, hỏi người duyệt về đo đối chứng bằng thiết bị phù hợp, cập nhật quyết định từng cuộn. Không gọi việc lau và đo lại là hiệu chuẩn."
+    },
+    {
+      "id": "qa_iv_QA03-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Hai người đo cùng một điểm lần lượt 10,04 và 10,06 mm, giới hạn giả 10,05. Bạn giải thích vì sao không lấy trung bình quyết định ngay.",
+      "key_points": "Xác minh cùng vị trí lực đo/đồ gá/nhiệt độ và tình trạng thiết bị; kiểm phép đo độc lập và quy tắc quyết định được duyệt; ghi cả kết quả. Lấy trung bình không loại sai lệch có hệ thống. Nếu chưa đủ chứng cứ, giữ trạng thái chờ."
+    },
+    {
+      "id": "qa_iv_QA03-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Dùng bảng QA: nhập 10,06 dạng dấu phẩy, 10.05, trống, abc, và bản sao A02. Gán kết quả theo quy tắc lớp học 9,95–10,05.",
+      "key_points": "10,06 OOT nếu đã chuẩn hóa hợp lệ; 10.05 PASS; trống/abc DATA_ERROR; A02 trùng đưa vào nhóm nghi trùng, xác nhận lần đo hợp lệ. Biên bao gồm hai đầu trong bài, khác quy tắc thật nếu có điều kiện bổ sung."
+    },
+    {
+      "id": "qa_iv_QA03-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Ca A có 3 OOT/300, ca B 2 OOT/20. Lỗi A 3 ở đường kính, B 2 ở nhãn. Nhóm nào ưu tiên và vẽ gì?",
+      "key_points": "A 1%, B 10%; không kết luận ca B kém từ mẫu 20, nhưng cần kiểm lại rủi ro và cỡ mẫu. Pareto theo số sự kiện để thấy nhóm lỗi; dùng bảng tỷ lệ ca kèm n; không lấy (1%+10%)/2, gộp là 5/320=1,5625%."
+    },
+    {
+      "id": "qa_iv_QA04-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "NCR & CAPA",
+      "question": "Viết NCR có một kết quả 10,06 (giới hạn 10,05, chỉ là giả lập), một ô thiếu và kho muốn giao.",
+      "key_points": "Tạo 2 trạng thái: OOT và dữ liệu chưa hợp lệ; khoanh sản phẩm, báo người có quyền HOLD, thu mã máy/ca/thiết bị, lấy hồ sơ theo phiên bản, yêu cầu quyết định xử lý lô có ghi nhận."
+    },
+    {
+      "id": "qa_iv_QA04-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "NCR & CAPA",
+      "question": "Sau đổi mã, nhãn nhầm đơn hàng. Lấy 2 giả thuyết về phát sinh và 2 về lọt, đề xuất mỗi giả thuyết một bằng chứng.",
+      "key_points": "Phát sinh: profile in cũ còn, hoặc định danh lệnh sai; xem log đổi mã và dữ liệu đơn hàng. Lọt: checklist QC thiếu đối chiếu nhãn, hoặc đối chiếu sai nguồn; xem WI và hồ sơ ca độc lập. Không đổ lỗi thao tác viên khi chưa hiểu điều kiện làm việc."
+    },
+    {
+      "id": "qa_iv_QA04-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "NCR & CAPA",
+      "question": "Lập tiêu chí đóng cho lỗi nhãn tái diễn. Thử với 3 lần đổi mã, có một lần thiếu log.",
+      "key_points": "Ví dụ giả: 3 lần đổi mã liên tiếp đúng đối chiếu, đủ các hồ sơ và không nhãn sai theo mẫu kiểm đã phê duyệt. Thiếu log thì chưa đủ chứng cứ; giữ mở và bổ sung kiểm độc lập sau thay đổi, không đóng vì đã họp."
+    },
+    {
+      "id": "qa_iv_QA04-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "NCR & CAPA",
+      "question": "Một lô phế 300k, lô khác làm lại 150k, hồ sơ nhập thêm dòng 150k trùng. Lần khác giảm 105 phút nhập liệu/ngày. Tính COPQ hợp lệ và diễn giải lợi ích.",
+      "key_points": "COPQ 450k nếu 2 khoản hợp lệ và không trùng; 105 phút/ngày là thời gian đã giải phóng, cần biết khối lượng và chi phí tránh được mới tiền hóa. Dùng dữ liệu giả trong portfolio, không ghi số tiền Mabuchi chưa xác nhận."
+    },
+    {
+      "id": "qa_iv_QA05-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Audit & khách hàng",
+      "question": "Audit 2 trạm kiểm và 3 lô. Soạn 6 câu hỏi mở, đầu ra mỗi câu phải có bằng chứng.",
+      "key_points": "Hỏi bản WI đang dùng, đường dẫn bản chuẩn, ai duyệt thay đổi, trạng thái thiết bị, quy tắc HOLD và ai quyết định xuất. Đính mã form/lô, revision, ngày, ca hoặc ảnh được phép; tăng cỡ mẫu nếu thấy sai lặp."
+    },
+    {
+      "id": "qa_iv_QA05-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Audit & khách hàng",
+      "question": "R02 hiệu lực từ 1/12; trạm B ngày 13/12 dùng R01, hai phiếu được ghi. Viết phát hiện và một phép kiểm hiệu lực.",
+      "key_points": "Yêu cầu minh họa: dùng revision hiệu lực tại điểm sử dụng. Chứng cứ: trạm B đang có R01 và hai phiếu ca ngày 13/12. Phát hiện: kiểm soát phát hành/thu hồi chưa bảo đảm tại trạm. Sau sửa, lấy mẫu các ca/lô đã định và đối chiếu revision thực tế."
+    },
+    {
+      "id": "qa_iv_QA05-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Audit & khách hàng",
+      "question": "Khách báo nhãn một cuộn sai nhưng chưa gửi ảnh hoặc mã cuộn. Soạn phản hồi lần đầu và danh sách cần xác minh.",
+      "key_points": "Xác nhận tiếp nhận và đầu mối, xin mã cuộn/đơn/ảnh cả nhãn và số lượng kèm điều kiện phát hiện; báo mốc cập nhật theo SLA hoặc mốc dự kiến đã được duyệt. Nội bộ rà lô liên quan, chưa khẳng định nguyên nhân/đổi trả."
+    },
+    {
+      "id": "qa_iv_QA05-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Audit & khách hàng",
+      "question": "Lập ma trận một hành động mỗi nhóm QA, QC, sản xuất, kho, kinh doanh cho case R-033. Viết 3 mốc có bằng chứng.",
+      "key_points": "QA điều phối hồ sơ; QC đối chiếu/kiểm lại theo phê duyệt; sản xuất rà đổi mã; kho khóa xuất đúng phạm vi; kinh doanh phản hồi theo nội dung đã duyệt. Mốc tiếp nhận, containment xác minh, đóng theo hiệu lực; ghi vai người chốt từng mốc."
+    },
+    {
+      "id": "qa_iv_QA06-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Thực hành",
+      "question": "Dùng workbook V2 lập báo cáo 1 trang cho vụ R-033: số lượng/PPM nếu mẫu số là sản phẩm, chi phí hợp lệ, trạng thái CAPA và người duyệt.",
+      "key_points": "Tách dữ liệu mẫu giả, xác minh kỳ/đơn vị, kèm n dữ liệu thiếu; ghi COPQ không trùng; khoanh vấn đề còn mở và việc cần quyết định. Dùng sheet README, KPI, CAPA; báo 3 số chứ không nhồi toàn bộ tab."
+    },
+    {
+      "id": "qa_iv_QA06-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Thực hành",
+      "question": "Nhà cung cấp đổi mã hạt nhựa, có CoA nhưng chưa biết thông báo thay đổi. Nêu thứ tự xử lý.",
+      "key_points": "Nhận diện và tách lô, so mã/spec/kế hoạch kiểm hiện hành, hỏi người duyệt thay đổi và điều kiện khách, lập thử có phạm vi và tiêu chí theo nhà máy. Chưa đủ điều kiện thì chưa phát hành. CoA là một bằng chứng, không thay mọi phép kiểm."
+    },
+    {
+      "id": "qa_iv_QA06-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Thực hành",
+      "question": "Trong 60 phút: từ case R-033 lập NCR, kế hoạch HOLD, 5 Why với bằng chứng, update khách, CAPA và bằng chứng đóng. Ai phê duyệt nhả lô?",
+      "key_points": "Đạt tối thiểu 80/100 theo rubric, và không có 3 lỗi chặn: tự nhả lô, xóa số liệu gốc, khẳng định nguyên nhân khi chưa kiểm. Lô chỉ nhả theo quy trình và người duyệt; nếu thiếu quyết định, giữ trạng thái mở."
+    },
+    {
+      "id": "qa_iv_QA06-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Thực hành",
+      "question": "Trả lời 90 giây vì sao chuyển nhóm trưởng QC sang QA nhân viên; rồi nêu 3 câu hỏi cho HR và một kế hoạch 30–60–90 ngày.",
+      "key_points": "Nêu cầu nối từ vai trò giám tra viên nội bộ, quản lý tổ hiệu chuẩn thiết bị đo, chứng nhận ISO/IEC 17025 (2026), chuẩn hóa hồ sơ/dữ liệu (3 ngày→2 giờ/tháng, 120→15 phút/ngày) và truy xuất mã vạch RE7 sang mục tiêu phát triển chuyên sâu QMS. Hỏi phân bổ audit/khiếu nại/xưởng, ai giữ/nhả lô, lương cố định/BHXH/lịch thứ Bảy và OT. 30 ngày quan sát dữ liệu và WI; 60 ngày xử lý việc có hướng dẫn; 90 ngày theo dõi một hành động có chứng cứ."
+    },
+    {
+      "id": "qa_iv_QA07-1",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Khi đọc Giấy chứng nhận Hiệu chuẩn ISO/IEC 17025, ngoài ngày hết hạn bạn kiểm tra những thông số nào và làm gì khi thiết bị rơi hỏng giữa ca?",
+      "key_points": "Kiểm tra phạm vi đo, sai số hiệu chuẩn ở các điểm đo thực tế, độ không đảm bảo đo mở rộng U, tính liên kết chuẩn đo lường (Metrological Traceability) và điều kiện môi trường. Khi thiết bị rơi hỏng giữa ca: dán nhãn cách ly ngay, đổi thiết bị đã xác nhận và thực hiện Đánh giá ảnh hưởng hồi tố (Retroactive Assessment) với toàn bộ lô đã đo từ lần Intermediate Check đạt gần nhất."
+    },
+    {
+      "id": "qa_iv_QA07-2",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "Nhà cung cấp giao lô hạt nhựa kèm CoA đạt chuẩn, có cần kiểm tra đầu vào (IQC) nữa không? Nếu phát hiện sai khác thì xử lý thế nào?",
+      "key_points": "CoA là chứng từ cần có nhưng không thay thế hoàn toàn IQC theo kế hoạch kiểm. Phải đối chiếu mã lô trên bao bì với CoA, kiểm ngoại quan/bao bì ẩm rách và phép kiểm xác nhận đầu vào. Nếu nghi ngờ hoặc sai lệch: đưa ngay vào khu vực cách ly (Quarantine), gắn HOLD, ghi hồ sơ bất thường và xin quyết định Disposition từ người có thẩm quyền."
+    },
+    {
+      "id": "qa_iv_QA07-3",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Cáp & kiểm tra",
+      "question": "AQL theo ISO 2859-1 hoạt động ra sao? Vì sao không được tự ý giảm cỡ mẫu khi dây chuyền đang vội?",
+      "key_points": "Tra mã chữ cỡ mẫu theo cỡ lô và bậc kiểm tra (thường bậc II), rồi tra cỡ mẫu n và cặp Ac/Re theo mức AQL được phê duyệt. Tự ý giảm cỡ mẫu làm tăng vọt rủi ro lọt lỗi (Consumer's Risk) và mất giá trị thống kê của kế hoạch kiểm."
+    },
+    {
+      "id": "qa_iv_QA07-4",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "PFMEA, Control Plan và WI liên kết với nhau thế nào trong công tác QA nhà máy?",
+      "key_points": "PFMEA nhận diện chế độ lỗi tiềm ẩn và đánh giá rủi ro từng công đoạn; các điểm kiểm soát trọng yếu (CTQ) và biện pháp kiểm từ PFMEA được chuyển thành Control Plan; từ Control Plan triển khai thành WI thao tác cụ thể và biểu mẫu ghi chép cho QC/công nhân tại trạm."
+    },
+    {
+      "id": "qa_iv_QA07-5",
+      "type": "Tình Huống Thực Chiến",
+      "category": "QMS",
+      "question": "Khi nào bắt buộc chạy FAI (First Article Inspection) và khi nào mới được áp dụng Nhượng bộ (Concession)?",
+      "key_points": "Bắt buộc chạy FAI khi sản xuất mã hàng mới, thay đổi vật tư/nhà cung cấp/khuôn (4M) hoặc sau sửa chữa lớn thiết bị. Concession chỉ áp dụng cho sai lệch nhẹ không ảnh hưởng an toàn/chức năng, phải có bằng chứng kiểm chứng, giới hạn số lượng/thời hạn và văn bản phê duyệt của cấp có thẩm quyền (và khách hàng nếu cần)."
+    },
+    {
+      "id": "qa_iv_QA07-6",
+      "type": "Tình Huống Thực Chiến",
+      "category": "Đo & dữ liệu",
+      "question": "Guardbanding trong Decision Rule là gì và giúp ích gì khi kết quả đo dây cáp nằm sát ngưỡng LSL/USL?",
+      "key_points": "Guardbanding thu hẹp giới hạn chấp nhận theo độ không đảm bảo đo U để tránh kết luận nhầm sản phẩm lỗi thành đạt (False Accept). Nếu số đo rơi vào vùng sát ngưỡng (Indeterminate), không tự làm tròn để cho qua mà xử lý đúng quy tắc quyết định đã phê duyệt."
+    },
+    {
+      "id": "qa_war_01",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Anh đang làm Tổ trưởng tổ kiểm tra tại Mabuchi, tại sao lại ứng tuyển vị trí Nhân viên Nghiệp vụ Chất lượng (QA)? Có sợ bị chững lại không?",
+      "key_points": "Trình bày động lực tích cực: ở Mabuchi đã tích lũy nền tảng giám tra nội bộ, quản lý hiệu chuẩn thiết bị đo, chứng nhận ISO/IEC 17025 (2026) và tự động hóa dữ liệu; nay muốn chuyển sâu sang mảng QA hệ thống (quản trị QMS, chuẩn hóa thử nghiệm, phân tích COPQ/CAPA) tại một nhà máy sản xuất quy mô lớn như CADIVI để phát triển chuyên môn bài bản lâu dài."
+    },
+    {
+      "id": "qa_war_02",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Mức lương dự kiến của tin tuyển dụng là 13–15 triệu, so với thu nhập và lịch làm việc hiện tại của anh thì anh kỳ vọng thế nào?",
+      "key_points": "Giữ thái độ cầu thị, hỏi rõ cấu trúc tổng thu nhập năm (lương cứng đóng BHXH, phụ cấp, thưởng năm/tháng 13, lịch làm việc thứ Bảy và chế độ OT). Không chê mức tin đăng ngay lập tức; định vị giá trị bản thân mang lại từ ngày đầu (ISO/IEC 17025, hiệu chuẩn, Excel/VBA/Python tự động hóa báo cáo lỗi và dữ liệu đo)."
+    },
+    {
+      "id": "qa_war_03",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Xe hàng đang chờ xuất gấp nhưng kết quả thử Aging/Hot Set của lô cáp chưa xong, Trưởng ca sản xuất ép anh ký cho xuất trước. Anh xử lý thế nào?",
+      "key_points": "Từ chối nhẹ nhàng nhưng dứt khoát theo nguyên tắc QMS: không giải phóng lô khi phép thử bắt buộc chưa hoàn tất. Chủ động phối hợp tìm phương án: rà xem có lô cũ đã đủ kết quả đạt để giao thay không, lấy giờ hoàn tất chính xác từ Lab để kế hoạch hẹn xe, hoặc chuyển cấp có thẩm quyền phê duyệt nếu công ty có cơ chế xuất có điều kiện."
+    },
+    {
+      "id": "qa_war_04",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Hãy kể một lần anh cải tiến quy trình hoặc dữ liệu mang lại kết quả rõ ràng nhất — và làm sao chứng minh số liệu đó là thật mà không lộ bí mật công ty cũ?",
+      "key_points": "Trình bày đúng phương pháp và tỷ lệ/thời gian thao tác đã xác nhận: công cụ nhập liệu OGP (120 → 15 phút/ngày), tổng hợp dữ liệu khách hàng định kỳ (3 ngày → 2 giờ/tháng), cải tiến đo Canon INEX (60 → 30 giây/hạng mục, 1 → 16 mẫu/lượt gá — tách rõ hai chỉ số riêng), và quét mã vạch RE7 tại Fujikura. Tuyệt đối không nêu tên khách hàng, mã hàng mật hay số tiền ROI chưa được phép công bố."
+    },
+    {
+      "id": "qa_war_05",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Khi thực hiện giám tra nội bộ phát hiện trạm kiểm dùng sai bản WI nhưng tổ trưởng sản xuất bảo 'từ trước giờ vẫn làm vậy không sao đâu', anh giải quyết sao?",
+      "key_points": "Không tranh cãi cảm xúc; đưa đối chiếu bằng chứng khách quan (bản WI đang treo tại trạm vs bản hiệu lực trên danh mục kiểm soát, kèm rủi ro sai dung sai/tần suất cho lô hàng). Thống nhất hành động khắc phục tức thời (thu hồi bản cũ, cấp bản mới) và ghi nhận phát hiện theo đúng quy trình audit."
+    },
+    {
+      "id": "qa_war_06",
+      "type": "Phỏng Vấn Hành Vi & Bẫy HR",
+      "category": "Bẫy HR & Xung đột",
+      "question": "Anh có câu hỏi nào muốn hỏi ngược lại Hội đồng tuyển dụng / Trưởng phòng QA CADIVI không?",
+      "key_points": "Chuẩn bị 3 câu sắc sảo: (1) Tỷ trọng công việc thực tế giữa quản lý tài liệu QMS/ISO, thống kê COPQ/dữ liệu lỗi, audit nội bộ và đi hiện trường/khiếu nại là bao nhiêu? (2) Nhà máy Hòa Cầm đang dùng ISO 9001 bản nào (2015 hay kế hoạch chuyển 2026) và phòng thử nghiệm áp dụng ISO/IEC 17025 ở phạm vi nào? (3) Quy định phân quyền HOLD/Release lô tại xưởng hiện đang phối hợp giữa QA–QC–Sản xuất ra sao?"
+    },
+    {
+      "id": "qa_en_01",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "Please introduce yourself and your QA/QC experience in English (within 60 seconds).",
+      "key_points": "Mẫu trả lời: 'Hello, I am Phan Thanh Thai Bao, a Mechanical Engineer with experience in manufacturing quality and process control. Since 2022, I have worked at Mabuchi Motor Da Nang and am currently an Inspection Team Leader, also serving as an internal auditor and overseeing calibration and training tasks. I completed ISO/IEC 17025 training in 2026 and built Excel/VBA and Python tools that reduced OGP data entry from 2 hours to 15 minutes per day and monthly customer reporting from 3 days to 2 hours. Previously, at Fujikura Automotive, I tracked process defects and implemented barcode traceability. I am excited to bring these skills to CADIVI's QA team.'"
+    },
+    {
+      "id": "qa_en_02",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "In English, explain the difference between Containment, Correction, and Corrective Action in an NCR.",
+      "key_points": "Mẫu trả lời: 'Containment is an immediate action to isolate suspect lots and stop defects from reaching the next process or customer. Correction fixes the nonconforming product itself, such as rework or sorting. Corrective Action eliminates the root cause of occurrence and escape so the same defect does not happen again, followed by an effectiveness check.'"
+    },
+    {
+      "id": "qa_en_03",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "What key items do you check on a supplier CoA and a Calibration Certificate in English?",
+      "key_points": "Mẫu trả lời: 'On a supplier CoA, I verify the material grade, lot number, production date, test methods, measured values against specifications, and authorized signature. On a Calibration Certificate under ISO/IEC 17025, I check equipment ID, calibration date, environmental conditions, measurement error, expanded uncertainty (U), and metrological traceability.'"
+    },
+    {
+      "id": "qa_en_04",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "How do you explain 'Out of Tolerance (OOT)' vs 'Data Error' and 'Decision Rule' in English?",
+      "key_points": "Mẫu trả lời: 'OOT means a valid measurement falls outside the specification limits, while Data Error refers to missing, duplicated, or invalid records such as wrong units. When a measurement is close to the tolerance limit, we apply an approved Decision Rule—such as Guardbanding using measurement uncertainty—before declaring Pass or Fail.'"
+    },
+    {
+      "id": "qa_en_05",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "Write or say a short, professional first-response email in English when a customer reports a wrong label on a cable reel.",
+      "key_points": "Mẫu ngắn: 'Dear [Customer], Thank you for bringing this to our attention. We have logged your report and are immediately verifying the affected batch and production records. Could you please share photos of the reel label, reel ID, and affected quantity? Meanwhile, we are placing related stock on temporary hold for traceability checks and will provide our next update by [agreed time]. Best regards, QA Team.'"
+    },
+    {
+      "id": "qa_en_06",
+      "type": "Tiếng Anh QA",
+      "category": "Tiếng Anh QA",
+      "question": "In an IEC 60228 conductor resistance report, why must we state test temperature and reference 20°C (R20)?",
+      "key_points": "Mẫu trả lời: 'Conductor resistance depends strongly on temperature. Under IEC 60228, measured resistance at ambient or warm shop-floor temperature must be corrected to the 20°C reference (R20) using the material's temperature coefficient—0.00393 per °C for copper or 0.00403 per °C for aluminum—before comparing against standard limits.'"
+    }
+  ],
+  "tags": [
+    "CADIVI",
+    "QA",
+    "ISO 9001",
+    "ISO/IEC 17025",
+    "CAPA",
+    "COPQ",
+    "Hòa Cầm"
+  ],
+  "raw_jd": "Tóm tắt JD, đối chiếu ngày 13/12/2026: https://danang43.edu.vn/viec-lam/nhan-vien-nghiep-vu-chat-luong-17024.html\n- Xây dựng quy trình, hướng dẫn, kế hoạch kiểm soát; tìm hiểu sản phẩm, tiêu chuẩn, phép thử.\n- Tổng hợp xu hướng lỗi, tồn kho, nhóm chỉ tiêu nội bộ và COPQ; phân tích lỗi, phòng ngừa và đôn đốc khắc phục; cải tiến phương pháp thử.\n- Quản lý danh mục tài liệu/hồ sơ ISO, ban hành/cập nhật; tham gia đánh giá và theo dõi phát hiện.\n- Tiếp nhận khiếu nại, khảo sát hiện trường, tìm nguyên nhân, đề xuất xử lý.\n- Bằng Cao đẳng/Đại học kỹ thuật, chất lượng hoặc liên quan; kiến thức QMS/ISO; Excel/Word/PowerPoint; phối hợp nhóm. Trang tin ghi không yêu cầu kinh nghiệm, chức vụ nhân viên.\n- Lương dự kiến 13–15 triệu VND, hạn đăng 27/12/2026; lịch làm, mức đóng BHXH, phần lương cố định/thưởng chưa công bố.",
+  "course_id": "cadivi_qa",
+  "course_version": 3
+}

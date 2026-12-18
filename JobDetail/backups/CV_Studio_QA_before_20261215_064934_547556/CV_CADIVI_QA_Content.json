@@ -1,0 +1,29 @@
+{
+  "title": "Ứng tuyển Nhân viên Nghiệp vụ Chất lượng (QA)",
+  "about": "Kỹ sư Cơ khí Chế tạo máy, hiện là Tổ trưởng tổ kiểm tra và giám tra viên nội bộ (Internal Audit) tại Mabuchi Motor Việt Nam. Có kinh nghiệm quản lý công việc hiệu chuẩn thiết bị đo, đối ứng giám tra khách hàng, phân tích nguyên nhân bằng 5 Why, chuẩn hóa hồ sơ chất lượng và tự động hóa báo cáo; định hướng phát triển chuyên sâu về hệ thống quản lý chất lượng (QMS) và kiểm soát dữ liệu sản xuất.",
+  "experience": [
+    {
+      "company": "Mabuchi Motor Việt Nam",
+      "role": "Tổ trưởng tổ kiểm tra (07/2025 – Hiện tại) · Kỹ thuật viên (2022 – 06/2025)",
+      "bullets": [
+        "Thực hiện giám tra nội bộ (Internal Audit); quản lý công việc của tổ hiệu chuẩn/cân chỉnh thiết bị đo và tổ đào tạo, đồng thời đối ứng các đợt giám tra (audit) khách hàng trong phạm vi phụ trách.",
+        "Phân tích nguyên nhân bằng 5 Why khi có nhận xét hoặc điểm được chỉ ra; hệ thống hóa và chuẩn hóa các biên bản chất lượng.",
+        "Lập phương án kiểm tra cho các hạng mục đo; xây dựng bản thuyết minh và hướng dẫn kiểm tra để nhóm thực hiện thống nhất.",
+        "Viết công cụ đưa dữ liệu máy đo OGP vào biểu mẫu đo, giảm thời gian nhập liệu từ khoảng 2 giờ xuống 15 phút/ngày; tự động hóa tổng hợp và gửi dữ liệu khách hàng định kỳ từ 3 ngày xuống 2 giờ/tháng.",
+        "Chuyển phép đo thủ công sang Canon INEX, giảm thời gian từ 60 xuống 30 giây/hạng mục; cải tiến đồ gá từ 1 lên 16 mẫu/lượt gá."
+      ]
+    },
+    {
+      "company": "Fujikura Automotive Việt Nam",
+      "role": "Nhân viên Quản lý & Cải tiến Sản xuất 1 (06/2019 – 07/2021)",
+      "bullets": [
+        "Thống kê sản lượng và tỷ lệ lỗi công đoạn Auto bằng Excel/VBA theo loại lỗi, công đoạn và người thao tác; triển khai quét mã vạch ở công đoạn RE7 thay nhật ký viết tay để hỗ trợ truy xuất."
+      ]
+    }
+  ],
+  "skills": "Giám tra nội bộ (Internal Audit) • Đối ứng đánh giá khách hàng • Hiệu chuẩn/cân chỉnh thiết bị đo • 5 Why • Chuẩn hóa hồ sơ & hướng dẫn kiểm tra • Kiểm tra kích thước • OGP SmartScope, Canon INEX, KEYENCE IM-X1540 • Excel (VBA, Pivot), Word, PowerPoint, Python, Access",
+  "education": [
+    "Kỹ sư Cơ khí Chế tạo máy • Trường Đại học Bách khoa, Đại học Đà Nẵng (2009 – 2014)",
+    "Chứng nhận đào tạo tiêu chuẩn ISO/IEC 17025 • Yêu cầu năng lực phòng thử nghiệm và hiệu chuẩn (2026)"
+  ]
+}
