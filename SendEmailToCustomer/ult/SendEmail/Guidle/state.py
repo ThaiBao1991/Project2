@@ -1,0 +1,23 @@
+# Trạng thái dùng chung cho phân hệ Gửi Email Khách Hàng (SendEmail)
+data_df = None
+original_df = None
+filters = {}
+search_query = ""
+current_period = None
+period = None
+tree = None
+tree_ctrl = None
+main_frame = None
+send_frame = None
+entry_file = None
+entry_file_kjs = None
+map_status_var = None
+kjs_status_var = None
+month_year_var = None
+month_year_value = None
+outlook_mode_var = None
+row_count_var = None
+date_from_var = None
+date_to_var = None
+date_badge_var = None
+date_badge_label = None

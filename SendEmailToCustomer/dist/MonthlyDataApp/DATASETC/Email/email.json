@@ -1,0 +1,474 @@
+{
+  "KRO|1||p.baoph.sgc@mabuchi-motor.com|0": {
+    "Tên KH": "KRO",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: KRO- Ms. We & Ms. Lee\nFr: VDM Inspection section – Ly\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "CANON THAI|1||p.baoph.sgc@mabuchi-motor.com|1": {
+    "Tên KH": "CANON THAI",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: CANON THAILAND Motor outgoing inspection record on <Month-Year>\nTo: THO- MS.RUNGSUNEE TIANGNGA; MS. THANATHAPORN EKKAPAN\n: CANON THAILAND CUSTOMER\nFr: VDM Inspection section –Ly\nI send you the outgoing data in shipment on <Month-Year>\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "3.5"
+  },
+  "THO (KD)|1|950956E|p.baoph.sgc@mabuchi-motor.com|2": {
+    "Tên KH": "THO (KD)",
+    "MÃ HÀNG": [
+      "70438",
+      "75052"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "950956E",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Ms. Rungsunee, Ms. Rachachan; Mr. Thatree Tiaowananon\nFr: VDM Inspection section – Ly\n\nI send you the outgoing data in shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "THO (KD)|2|950899Q\n951053E|p.baoph.sgc@mabuchi-motor.com|3": {
+    "Tên KH": "THO (KD)",
+    "MÃ HÀNG": [
+      "70837",
+      "46568",
+      "70860"
+    ],
+    "CategoryEmail": "2",
+    "Mã số KH": "950899Q\n951053E",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: THO- MS.RUNGSUNEE TIANGNGA; MS. CHOTIKARN PHOSUTH; MS. SAKUNPAKPINYO REENLADA; MS. BOONYARAT PONGTAI\nFr: VDM Inspection section – Ly\n\nI send you the outgoing data in shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "THO (KD)|3|950857Q\n954388Q|p.baoph.sgc@mabuchi-motor.com|4": {
+    "Tên KH": "THO (KD)",
+    "MÃ HÀNG": [
+      "74925B",
+      "72949",
+      "47210",
+      "47219",
+      "38219",
+      "45952",
+      "45644",
+      "45924"
+    ],
+    "CategoryEmail": "3",
+    "Mã số KH": "950857Q\n954388Q",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: THO- MS.RUNGSUNEE TIANGNGA; MS.SAKUNPAKPINYO REENLADA\nFr: VDM Inspection section – Ly\n\nI send you the outgoing data in shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "THO (KD)|4|955476Q|p.baoph.sgc@mabuchi-motor.com|5": {
+    "Tên KH": "THO (KD)",
+    "MÃ HÀNG": [
+      "75052"
+    ],
+    "CategoryEmail": "4",
+    "Mã số KH": "955476Q",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Mr. Kazuya Watarai, Ms. Rachachan; Mr. Thatree Tiaowananon\nFr: VDM Inspection section – Ly\n\nI send you the outgoing data in shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "CEBI|1||p.baoph.sgc@mabuchi-motor.com|6": {
+    "Tên KH": "CEBI",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: MES CEBI Motor Outgoing Inspection Record <Month-Year>\nTo：M ES-CEBI Ms. Maria Masci\nUPO Ms. Zhou Ying ; Mr. Dietl Alexander\nCc :VDM Mr Vu\nFr：VDM Inspection Section Ly (Ms)\n\nRegarding to MES CEBI Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-Z (SZO)|1|889006W|p.baoph.sgc@mabuchi-motor.com|7": {
+    "Tên KH": "MCH-Z (SZO)",
+    "MÃ HÀNG": [
+      "75052"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "889006W",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject:Motor outgoing inspection record on <Month-Year>\nTo: MCH-Z / Ms.Liu Jia Ying\nHondalock Customer\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-Z (SZO)|2|962392H|p.baoph.sgc@mabuchi-motor.com|8": {
+    "Tên KH": "MCH-Z (SZO)",
+    "MÃ HÀNG": [
+      "47142",
+      "47143"
+    ],
+    "CategoryEmail": "2",
+    "Mã số KH": "962392H",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-Z / Ms.Li Xian; Ms. He Duan Wei\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-Z (SZO)|3|889345W|p.baoph.sgc@mabuchi-motor.com|9": {
+    "Tên KH": "MCH-Z (SZO)",
+    "MÃ HÀNG": [
+      "75723"
+    ],
+    "CategoryEmail": "3",
+    "Mã số KH": "889345W",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year> <SS>\nTo: MCH-Z / Ms.Liu Jia Ying\nForyou Customer\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-Z (SZO)|4|888370W|p.baoph.sgc@mabuchi-motor.com|10": {
+    "Tên KH": "MCH-Z (SZO)",
+    "MÃ HÀNG": [
+      "76220"
+    ],
+    "CategoryEmail": "4",
+    "Mã số KH": "888370W",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year> <SS>\nTo: MCH-Z / Ms.Yuan Bing Chun; Mr. Zhao Si Yu\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-Z (SZO)|5|889196W|p.baoph.sgc@mabuchi-motor.com|11": {
+    "Tên KH": "MCH-Z (SZO)",
+    "MÃ HÀNG": [
+      "75909"
+    ],
+    "CategoryEmail": "5",
+    "Mã số KH": "889196W",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year> <SS>\nTo: MCH-Z / Ms.Liu Jia Ying; Ms. Ye Hai Yan\nShenzhen Zhaowei Customer\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.",
+    "Max MB": "8.0"
+  },
+  "TWM|1||p.baoph.sgc@mabuchi-motor.com|12": {
+    "Tên KH": "TWM",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: TWM / Chen Iling san\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "UPO|1||p.baoph.sgc@mabuchi-motor.com|13": {
+    "Tên KH": "UPO",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: UPO / Mr. Schulcz Alain\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>,\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|1|883504C|p.baoph.sgc@mabuchi-motor.com|14": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "74984",
+      "76528"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "883504C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-S / Ms. 董恵静\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|2|884122C|p.baoph.sgc@mabuchi-motor.com|15": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "70767",
+      "70768",
+      "74424",
+      "74425"
+    ],
+    "CategoryEmail": "2",
+    "Mã số KH": "884122C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-S / Ms. CHEN JUANJUAN, Mr. LUJUN\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|3|885665C|p.baoph.sgc@mabuchi-motor.com|16": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "74240",
+      "75043",
+      "75733"
+    ],
+    "CategoryEmail": "3",
+    "Mã số KH": "885665C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-S / Ms. CAI , Ms. WANG\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|4|885772C|p.baoph.sgc@mabuchi-motor.com|17": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "74643"
+    ],
+    "CategoryEmail": "4",
+    "Mã số KH": "885772C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Ms. Zheng Li, Mr. Xia Jia\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|5|892521C|p.baoph.sgc@mabuchi-motor.com|18": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "74986"
+    ],
+    "CategoryEmail": "5",
+    "Mã số KH": "892521C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-S / Mr. Shen Jiajing, Ms. Jin Ping Ting\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|6|892240C|p.baoph.sgc@mabuchi-motor.com|19": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "75042"
+    ],
+    "CategoryEmail": "6",
+    "Mã số KH": "892240C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-S / Ms. HUIJUAN\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|7|887323C|p.baoph.sgc@mabuchi-motor.com|20": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "74793",
+      "75595",
+      "75605"
+    ],
+    "CategoryEmail": "7",
+    "Mã số KH": "887323C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: PENG HUIJUAN(彭慧娟) San, XIA JIA San\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|8|896506C|p.baoph.sgc@mabuchi-motor.com|21": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "75618"
+    ],
+    "CategoryEmail": "8",
+    "Mã số KH": "896506C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year> <SS>\nTo: MCH-S / Ms. Wu Cen\nCustomer: CebiChina\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>.\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|9|886432C|p.baoph.sgc@mabuchi-motor.com|22": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "75746"
+    ],
+    "CategoryEmail": "9",
+    "Mã số KH": "886432C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year> <SS>\nTo: Ms. MCH-S / Ms. 董恵静\nCustomer: NINGBO HUAKAI\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "MCH-S (SHO)|10|888628C|p.baoph.sgc@mabuchi-motor.com|23": {
+    "Tên KH": "MCH-S (SHO)",
+    "MÃ HÀNG": [
+      "76101"
+    ],
+    "CategoryEmail": "10",
+    "Mã số KH": "888628C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Ms. Jin; Mr. Wang; Mr.Xiao\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "HELLA|1|890608C|p.baoph.sgc@mabuchi-motor.com|24": {
+    "Tên KH": "HELLA",
+    "MÃ HÀNG": [
+      "74792",
+      "75530"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "890608C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Customer: Hella\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "SMR|1|880450C|p.baoph.sgc@mabuchi-motor.com|25": {
+    "Tên KH": "SMR",
+    "MÃ HÀNG": [
+      "70858",
+      "70859"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "880450C",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: Mr.Hua ni, Ms. yong liang\nFr: VDM Inspection section –Ly\n\nI send you the outgoing inspection data to shipment on November-2024\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "SPO|1||p.baoph.sgc@mabuchi-motor.com|26": {
+    "Tên KH": "SPO",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: SPO / Ms. Reiko Chin, Tang Chin Tien San\nFr: VDM Inspection section – Ly\n\nI send you the outgoing inspection data to shipment on <Month-Year>\nPlease see attached file.\nIf you have any question, please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "DENSO JAPAN|1|101097|p.baoph.sgc@mabuchi-motor.com|27": {
+    "Tên KH": "DENSO JAPAN",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "101097",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: RS380PH-71039J 機種 出荷検査データ (12.2024)\nDear Ms. Yukari; Ms. Lin Yihsiu\n\nRegarding to Outgoing Inspection Record which being manufactured in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.\n\nThanks and Best regards!\nVDM Inspection Section Ly (Ms)",
+    "Max MB": "8.0"
+  },
+  "HKM|1|962307H|p.baoph.sgc@mabuchi-motor.com|28": {
+    "Tên KH": "HKM",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "962307H",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: Motor outgoing inspection record on <Month-Year>\nTo: MCH-Z- Ms. 何端偉\nKinpo Customer\nFr: VDM Inspection section – Ly\n\nI send you the outgoing data in shippement on <Month-Year>\nPlease see attached file.\nIf you have any question , please contact to me.\nThanks and best regard.",
+    "Max MB": "8.0"
+  },
+  "TGK|1||p.baoph.sgc@mabuchi-motor.com|29": {
+    "Tên KH": "TGK",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "MCH-D|1||p.baoph.sgc@mabuchi-motor.com|30": {
+    "Tên KH": "MCH-D",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "MMK|1|102616A|p.baoph.sgc@mabuchi-motor.com|31": {
+    "Tên KH": "MMK",
+    "MÃ HÀNG": [
+      "74440"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "102616A",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "MMK|2|116145|p.baoph.sgc@mabuchi-motor.com|32": {
+    "Tên KH": "MMK",
+    "MÃ HÀNG": [
+      "46626"
+    ],
+    "CategoryEmail": "2",
+    "Mã số KH": "116145",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "ADVICS|1|192055|p.baoph.sgc@mabuchi-motor.com|33": {
+    "Tên KH": "ADVICS",
+    "MÃ HÀNG": [
+      "74168"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "192055",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "CANON VN|1|860072V|p.baoph.sgc@mabuchi-motor.com|34": {
+    "Tên KH": "CANON VN",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860072V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "3.5"
+  },
+  "DENSO VN|1|860049V|p.baoph.sgc@mabuchi-motor.com|35": {
+    "Tên KH": "DENSO VN",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860049V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "BROTHER|1|860064V|p.baoph.sgc@mabuchi-motor.com|36": {
+    "Tên KH": "BROTHER",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860064V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "CANON QUE VO|1|860205V|p.baoph.sgc@mabuchi-motor.com|37": {
+    "Tên KH": "CANON QUE VO",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860205V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "NIDEC|1|860197V|p.baoph.sgc@mabuchi-motor.com|38": {
+    "Tên KH": "NIDEC",
+    "MÃ HÀNG": [
+      "ALL"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860197V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "BROTHER SAI GON|1|860189V|p.baoph.sgc@mabuchi-motor.com|39": {
+    "Tên KH": "BROTHER SAI GON",
+    "MÃ HÀNG": [
+      "45434"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860189V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  },
+  "OKEN|1|860239V|p.baoph.sgc@mabuchi-motor.com|40": {
+    "Tên KH": "OKEN",
+    "MÃ HÀNG": [
+      "46271"
+    ],
+    "CategoryEmail": "1",
+    "Mã số KH": "860239V",
+    "Địa chỉ gửi mail": "p.baoph.sgc@mabuchi-motor.com",
+    "Nội dung gửi mail": "Subject: TGK Motor Outgoing Inspection Record (<Month-Year> )\nTo： TGK customer\nCc : VDM Mr Vu\nFr： VDM Inspection Section Ly (Ms)\n\nRegarding to TGK Motor Outgoing Inspection Record which being manufactured on <Month-Year> in VDM, please refer to attached file.\nIf you have any question, please feel free to contact to me.",
+    "Max MB": "8.0"
+  }
+}

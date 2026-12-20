@@ -1,0 +1,33 @@
+{
+	"folders": [
+		{
+			"name": "DashBoard",
+			"path": "../Python Tutorial/GravityCode/MBC/DashBoard"
+		},
+		{
+			"name": "RarZipTool",
+			"path": "../Python Tutorial/GravityCode/MBC/RarZipTool"
+		},
+		{
+			"name": "pdfsamRe",
+			"path": "../Python Tutorial/GravityCode/MBC/pdfsamRe"
+		},
+		{
+			"name": "StampByAntigravity",
+			"path": "../Python Tutorial/GravityCode/MBC/StamptAuto/StampByAntigravity"
+		},
+		{
+			"name": "JobDetail",
+			"path": "JobDetail"
+		},
+		{
+			"name": "PDF encrypt",
+			"path": "../Python Tutorial/Python Project/MyApp/PDF encrypt"
+		},
+		{
+			"name": "Python Tutorial",
+			"path": "../Python Tutorial"
+		}
+	],
+	"settings": {}
+}
