@@ -341,6 +341,9 @@ class DocumentTranslator:
         stop_check: Optional[Callable[[], bool]] = None,
         batch_max_items: int = 35,
         batch_max_chars: int = 3200,
+        mode: str = "api",
+        export_collector=None,
+        cache_path: Optional[str] = None,
     ):
         self.source_lang = (source_lang or "auto").lower()
         self.target_lang = (target_lang or "vi").lower()
@@ -351,23 +354,28 @@ class DocumentTranslator:
         self.stop_check = stop_check or (lambda: False)
         self.batch_max_items = batch_max_items
         self.batch_max_chars = batch_max_chars
+        self.mode = (mode or "api").lower()
+        self.export_collector = export_collector
 
-        self.cache = TranslationCache()
+        self.cache = TranslationCache(cache_path) if cache_path else TranslationCache()
         self.glossary = load_glossary(self.target_lang, self.source_lang) if use_glossary else {}
         # Bảng tra glossary không phân biệt hoa/thường (vd 'CÔNG ĐOẠN' khớp 'Công đoạn')
         self._glossary_lower = {k.lower(): v for k, v in self.glossary.items()}
 
-        models = get_active_model_list(settings_path)
-        self.coordinator = GeminiCoordinator(
-            models=models if models else None,
-            log_fn=self.log,
-            key_loader=lambda: load_gemini_keys(self.settings_path),
-            stop_check=self.stop_check,
-            temperature=0.1,
-            max_output_tokens=8192,
-            timeout=120,
-            lock_after_success=False,
-        )
+        if self.mode == "api":
+            models = get_active_model_list(settings_path)
+            self.coordinator = GeminiCoordinator(
+                models=models if models else None,
+                log_fn=self.log,
+                key_loader=lambda: load_gemini_keys(self.settings_path),
+                stop_check=self.stop_check,
+                temperature=0.1,
+                max_output_tokens=8192,
+                timeout=120,
+                lock_after_success=False,
+            )
+        else:
+            self.coordinator = None
 
     def _build_prompt(self, items: Dict[str, str]) -> str:
         src_desc = {
@@ -505,41 +513,56 @@ class DocumentTranslator:
         if cached_hits > 0:
             self.log(f"⚡ Đã dùng cache/glossary cho {cached_hits}/{len(unique_norms)} cụm văn bản.")
 
-        batches: List[List[str]] = []
-        cur_batch: List[str] = []
-        cur_chars = 0
-        for item in to_call:
-            item_len = len(item)
-            if cur_batch and (
-                len(cur_batch) >= self.batch_max_items
-                or cur_chars + item_len > self.batch_max_chars
-            ):
-                batches.append(cur_batch)
-                cur_batch = []
-                cur_chars = 0
-            cur_batch.append(item)
-            cur_chars += item_len
-        if cur_batch:
-            batches.append(cur_batch)
+        # Chế độ Offline Export: chỉ gom chuỗi chưa dịch vào collector, không gọi API
+        if self.mode == "export":
+            if self.export_collector is not None:
+                self.export_collector.total_unique_seen += len(unique_norms)
+                self.export_collector.cached_hits += cached_hits
+                for item in to_call:
+                    self.export_collector.add_pending(item)
+            self.log(f"📤 Đã gom {len(to_call)} cụm chưa dịch (có sẵn {cached_hits} trong cache/glossary).")
+            return {}
 
-        total_batches = len(batches)
-        for idx, batch in enumerate(batches, start=1):
-            if self.stop_check():
-                self.log("🛑 Đã nhận lệnh dừng từ người dùng.")
-                break
-            msg = f"🤖 Đang dịch lô {idx}/{total_batches} ({len(batch)} đoạn -> {self.target_lang.upper()})..."
-            self.log(msg)
-            if progress_cb:
-                progress_cb(idx - 1, total_batches, msg)
-            translated_map = self._translate_batch(batch)
-            for k, v in translated_map.items():
-                norm_to_tgt[k] = v
+        # Chế độ Cache-Only: không gọi API, chỉ trả về bản dịch có sẵn trong cache/glossary/date
+        if self.mode == "cache_only":
+            if to_call:
+                self.log(f"⚠ Chế độ Offline Build: còn {len(to_call)}/{len(unique_norms)} cụm chưa có trong cache/glossary (giữ nguyên gốc).")
+        else:
+            batches: List[List[str]] = []
+            cur_batch: List[str] = []
+            cur_chars = 0
+            for item in to_call:
+                item_len = len(item)
+                if cur_batch and (
+                    len(cur_batch) >= self.batch_max_items
+                    or cur_chars + item_len > self.batch_max_chars
+                ):
+                    batches.append(cur_batch)
+                    cur_batch = []
+                    cur_chars = 0
+                cur_batch.append(item)
+                cur_chars += item_len
+            if cur_batch:
+                batches.append(cur_batch)
+
+            total_batches = len(batches)
+            for idx, batch in enumerate(batches, start=1):
+                if self.stop_check():
+                    self.log("🛑 Đã nhận lệnh dừng từ người dùng.")
+                    break
+                msg = f"🤖 Đang dịch lô {idx}/{total_batches} ({len(batch)} đoạn -> {self.target_lang.upper()})..."
+                self.log(msg)
+                if progress_cb:
+                    progress_cb(idx - 1, total_batches, msg)
+                translated_map = self._translate_batch(batch)
+                for k, v in translated_map.items():
+                    norm_to_tgt[k] = v
+                    if self.use_cache:
+                        self.cache.set(self.source_lang, self.target_lang, k, v)
                 if self.use_cache:
-                    self.cache.set(self.source_lang, self.target_lang, k, v)
-            if self.use_cache:
-                self.cache.save()
-            if progress_cb:
-                progress_cb(idx, total_batches, f"✅ Hoàn tất lô {idx}/{total_batches}")
+                    self.cache.save()
+                if progress_cb:
+                    progress_cb(idx, total_batches, f"✅ Hoàn tất lô {idx}/{total_batches}")
 
         final_map: Dict[str, str] = {}
         for raw, norm in raw_to_norm.items():

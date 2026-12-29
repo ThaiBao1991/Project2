@@ -11,7 +11,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import List
+import webbrowser
+from typing import List, Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -100,8 +101,16 @@ from language_config import (
     get_recommended_fonts,
 )
 from office_converter import SUPPORTED_EXTS
+from offline_web_bridge import (
+    DEFAULT_OFFLINE_DIR,
+    ExportCollector,
+    export_offline_job,
+    import_json_file_to_cache,
+    import_translations_to_cache,
+    load_manifest,
+)
 from settings_reader import load_gemini_keys, resolve_settings_path
-from translator_engine import DocumentTranslator
+from translator_engine import DocumentTranslator, TranslationCache
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SOURCE_DIR = os.path.join(BASE_DIR, "SourceDocument")
@@ -136,6 +145,7 @@ class TransferDocumentApp(ctk.CTk):
 
         self._stop_event = threading.Event()
         self._worker_thread = None
+        self._last_manifest_path: Optional[str] = None
 
         self._build_ui()
         self._load_initial_source_files()
@@ -319,6 +329,60 @@ class TransferDocumentApp(ctk.CTk):
         ctk.CTkCheckBox(chk_row, text="Dùng Cache", variable=self.use_cache_var).pack(side="left", padx=(0, 12))
         ctk.CTkCheckBox(chk_row, text="Xuất thêm PDF", variable=self.export_pdf_var).pack(side="left", padx=(0, 8))
 
+        # Hàng 3: Thanh công cụ Offline / Web AI (không cần API key)
+        off_row = ctk.CTkFrame(opts, fg_color="#0f172a", corner_radius=8)
+        off_row.grid(row=2, column=0, columnspan=7, padx=10, pady=(0, 10), sticky="ew")
+
+        ctk.CTkLabel(
+            off_row,
+            text="Offline / Web AI:",
+            font=ctk.CTkFont(family="Arial", size=12, weight="bold"),
+            text_color="#38bdf8",
+        ).pack(side="left", padx=(10, 8), pady=6)
+
+        self.export_btn = ctk.CTkButton(
+            off_row,
+            text="1. Xuất Prompt/JSON",
+            width=155,
+            height=30,
+            fg_color="#0284c7",
+            hover_color="#0369a1",
+            command=self._start_offline_export,
+        )
+        self.export_btn.pack(side="left", padx=(0, 6), pady=6)
+
+        self.import_btn = ctk.CTkButton(
+            off_row,
+            text="2. Nhập JSON (File / Dán)",
+            width=175,
+            height=30,
+            fg_color="#7c3aed",
+            hover_color="#6d28d9",
+            command=self._open_import_dialog,
+        )
+        self.import_btn.pack(side="left", padx=(0, 6), pady=6)
+
+        self.cache_build_btn = ctk.CTkButton(
+            off_row,
+            text="3. Build Từ Cache (Không API)",
+            width=195,
+            height=30,
+            fg_color="#0f766e",
+            hover_color="#115e59",
+            command=self._start_cache_only_build,
+        )
+        self.cache_build_btn.pack(side="left", padx=(0, 6), pady=6)
+
+        ctk.CTkButton(
+            off_row,
+            text="Mở Gemini Web",
+            width=125,
+            height=30,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=lambda: webbrowser.open("https://gemini.google.com/app"),
+        ).pack(side="right", padx=(6, 10), pady=6)
+
         # ── Tiến trình & Log ──
         log_frame = ctk.CTkFrame(self, corner_radius=10)
         log_frame.grid(row=4, column=0, padx=14, pady=(6, 12), sticky="nsew")
@@ -383,8 +447,8 @@ class TransferDocumentApp(ctk.CTk):
             )
         else:
             self.key_status_label.configure(
-                text="⚠ Chưa tìm thấy Gemini API Key trong settings.json (kiểm tra AskCpl/settings.json)",
-                text_color="#f87171",
+                text="⚠ Chưa có Gemini API Key — vẫn dịch được bằng chế độ Offline / Web AI (1. Xuất → 2. Nhập → 3. Build)",
+                text_color="#facc15",
             )
 
     def _refresh_listbox(self):
@@ -465,45 +529,217 @@ class TransferDocumentApp(ctk.CTk):
         os.makedirs(out_dir, exist_ok=True)
         os.startfile(out_dir)
 
-    def _start_translation(self):
-        if not self.selected_files:
-            messagebox.showwarning("Chưa chọn file", "Vui lòng chọn ít nhất 1 tài liệu để dịch.")
-            return
-        if not load_gemini_keys():
-            messagebox.showerror("Thiếu API Key", "Không tìm thấy Gemini API Key trong settings.json.")
-            return
+    def _set_action_buttons_state(self, running: bool):
+        st_idle = "disabled" if running else "normal"
+        st_run = "normal" if running else "disabled"
+        self.start_btn.configure(state=st_idle)
+        self.export_btn.configure(state=st_idle)
+        self.cache_build_btn.configure(state=st_idle)
+        self.stop_btn.configure(state=st_run)
 
+    def _validate_lang_and_files(self) -> Optional[tuple]:
+        if not self.selected_files:
+            messagebox.showwarning("Chưa chọn file", "Vui lòng chọn ít nhất 1 tài liệu.")
+            return None
         src_code = self._src_label_to_code.get(self.source_lang_label.get(), "auto")
         tgt_code = self._tgt_label_to_code.get(self.target_lang_label.get(), "vi")
         if src_code == tgt_code and src_code != "auto":
             messagebox.showwarning("Trùng ngôn ngữ", "Ngôn ngữ nguồn và ngôn ngữ đích đang giống nhau!")
-            return
-
-        self._stop_event.clear()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self._set_progress(0.0, "Đang khởi tạo...")
-
-        files_copy = list(self.selected_files)
+            return None
         out_dir = self.output_dir.get().strip() or DEFAULT_OUTPUT_DIR
         font_name = self.target_font_var.get().strip() or get_default_font(tgt_code)
+        return list(self.selected_files), out_dir, src_code, tgt_code, font_name
 
+    def _start_translation(self):
+        cfg = self._validate_lang_and_files()
+        if not cfg:
+            return
+        if not load_gemini_keys():
+            messagebox.showerror(
+                "Thiếu API Key",
+                "Không tìm thấy Gemini API Key trong settings.json.\n"
+                "Hãy dùng chế độ Offline / Web AI: 1. Xuất Prompt/JSON → 2. Nhập JSON → 3. Build Từ Cache.",
+            )
+            return
+        self._launch_worker(*cfg, mode="api")
+
+    def _start_offline_export(self):
+        cfg = self._validate_lang_and_files()
+        if not cfg:
+            return
+        self._launch_worker(*cfg, mode="export")
+
+    def _start_cache_only_build(self):
+        cfg = self._validate_lang_and_files()
+        if not cfg:
+            return
+        self._launch_worker(*cfg, mode="cache_only")
+
+    def _launch_worker(self, files: List[str], out_dir: str, src_code: str, tgt_code: str, font_name: str, mode: str):
+        self._stop_event.clear()
+        self._set_action_buttons_state(running=True)
+        self._set_progress(0.0, "Đang khởi tạo...")
         self._worker_thread = threading.Thread(
             target=self._run_worker,
-            args=(files_copy, out_dir, src_code, tgt_code, font_name),
+            args=(files, out_dir, src_code, tgt_code, font_name, mode),
             daemon=True,
         )
         self._worker_thread.start()
+
+    def _open_import_dialog(self):
+        win = ctk.CTkToplevel(self)
+        win.title("Nhập Kết Quả JSON từ Web AI vào Cache")
+        win.geometry("680x520")
+        win.transient(self)
+        win.grab_set()
+        win.grid_columnconfigure(1, weight=1)
+        win.grid_rowconfigure(3, weight=1)
+
+        manifest_var = tk.StringVar(value=self._last_manifest_path or "")
+        batch_var = tk.StringVar(value="Tất cả / Tự nhận")
+
+        ctk.CTkLabel(win, text="File manifest.json:", font=ctk.CTkFont(family="Arial", size=12)).grid(
+            row=0, column=0, padx=(12, 6), pady=(12, 6), sticky="w"
+        )
+        ctk.CTkEntry(win, textvariable=manifest_var, font=ctk.CTkFont(family="Arial", size=11)).grid(
+            row=0, column=1, padx=6, pady=(12, 6), sticky="ew"
+        )
+
+        batch_menu = ctk.CTkOptionMenu(win, variable=batch_var, values=["Tất cả / Tự nhận"], width=150)
+
+        def _refresh_batch_menu(mpath: str):
+            opts_b = ["Tất cả / Tự nhận"]
+            if mpath and os.path.isfile(mpath):
+                try:
+                    mf = load_manifest(mpath)
+                    for b in mf.get("batches", []):
+                        opts_b.append(f"Batch {b['batch']} ({b['count']} cụm)")
+                except Exception:
+                    pass
+            batch_menu.configure(values=opts_b)
+            batch_var.set(opts_b[0])
+
+        def _pick_manifest():
+            init_dir = DEFAULT_OFFLINE_DIR if os.path.isdir(DEFAULT_OFFLINE_DIR) else BASE_DIR
+            p = filedialog.askopenfilename(
+                parent=win,
+                title="Chọn file manifest.json",
+                initialdir=init_dir,
+                filetypes=[("Manifest JSON", "manifest.json *.json"), ("Tất cả file", "*.*")],
+            )
+            if p:
+                manifest_var.set(p)
+                self._last_manifest_path = p
+                _refresh_batch_menu(p)
+
+        ctk.CTkButton(win, text="Chọn...", width=80, command=_pick_manifest).grid(
+            row=0, column=2, padx=(6, 12), pady=(12, 6)
+        )
+
+        ctk.CTkLabel(win, text="Chọn lô (batch):", font=ctk.CTkFont(family="Arial", size=12)).grid(
+            row=1, column=0, padx=(12, 6), pady=6, sticky="w"
+        )
+        batch_menu.grid(row=1, column=1, padx=6, pady=6, sticky="w")
+        ctk.CTkButton(
+            win, text="Mở Gemini Web", width=120, fg_color="#334155", hover_color="#475569",
+            command=lambda: webbrowser.open("https://gemini.google.com/app"),
+        ).grid(row=1, column=2, padx=(6, 12), pady=6)
+
+        _refresh_batch_menu(manifest_var.get())
+
+        ctk.CTkLabel(
+            win,
+            text="Dán JSON kết quả từ Gemini Web vào đây (hoặc bấm 'Nạp từ file JSON'):",
+            font=ctk.CTkFont(family="Arial", size=12, weight="bold"),
+        ).grid(row=2, column=0, columnspan=3, padx=12, pady=(8, 4), sticky="w")
+
+        txt_box = ctk.CTkTextbox(win, font=ctk.CTkFont(family="Consolas", size=11), wrap="word")
+        txt_box.grid(row=3, column=0, columnspan=3, padx=12, pady=4, sticky="nsew")
+
+        def _parse_selected_batch() -> Optional[int]:
+            val = batch_var.get()
+            if val.startswith("Batch "):
+                try:
+                    return int(val.split()[1])
+                except Exception:
+                    return None
+            return None
+
+        def _do_import_text():
+            raw = txt_box.get("1.0", "end").strip()
+            if not raw:
+                messagebox.showwarning("Trống", "Vui lòng dán nội dung JSON kết quả.", parent=win)
+                return
+            mpath = manifest_var.get().strip() or None
+            bnum = _parse_selected_batch()
+            src_code = self._src_label_to_code.get(self.source_lang_label.get(), "auto")
+            tgt_code = self._tgt_label_to_code.get(self.target_lang_label.get(), "vi")
+            try:
+                res = import_translations_to_cache(
+                    raw,
+                    cache=TranslationCache(),
+                    manifest_path=mpath,
+                    batch_number=bnum,
+                    source_lang=None if mpath else src_code,
+                    target_lang=None if mpath else tgt_code,
+                    log_fn=self._log,
+                )
+                messagebox.showinfo(
+                    "Nhập thành công",
+                    f"Đã lưu {res['saved']} bản dịch vào cache ({res['source_lang'].upper()} → {res['target_lang'].upper()})."
+                    + (f"\nThiếu {len(res['missing_keys'])} key: {res['missing_keys'][:10]}" if res["missing_keys"] else ""),
+                    parent=win,
+                )
+                txt_box.delete("1.0", "end")
+            except Exception as e:
+                messagebox.showerror("Lỗi nhập JSON", str(e), parent=win)
+
+        def _do_import_file():
+            p = filedialog.askopenfilename(
+                parent=win,
+                title="Chọn file JSON/TXT kết quả dịch",
+                filetypes=[("JSON / TXT", "*.json *.txt"), ("Tất cả file", "*.*")],
+            )
+            if not p:
+                return
+            mpath = manifest_var.get().strip() or None
+            bnum = _parse_selected_batch()
+            src_code = self._src_label_to_code.get(self.source_lang_label.get(), "auto")
+            tgt_code = self._tgt_label_to_code.get(self.target_lang_label.get(), "vi")
+            try:
+                res = import_json_file_to_cache(
+                    p,
+                    cache=TranslationCache(),
+                    manifest_path=mpath,
+                    batch_number=bnum,
+                    source_lang=None if mpath else src_code,
+                    target_lang=None if mpath else tgt_code,
+                    log_fn=self._log,
+                )
+                messagebox.showinfo(
+                    "Nhập file thành công",
+                    f"Đã lưu {res['saved']} bản dịch từ {os.path.basename(p)} vào cache.",
+                    parent=win,
+                )
+            except Exception as e:
+                messagebox.showerror("Lỗi nhập file", str(e), parent=win)
+
+        btn_row = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row.grid(row=4, column=0, columnspan=3, padx=12, pady=(8, 12), sticky="ew")
+        ctk.CTkButton(btn_row, text="Nạp từ file JSON...", width=155, fg_color="#0284c7", hover_color="#0369a1", command=_do_import_file).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btn_row, text="💾 Lưu JSON đã dán vào Cache", width=215, fg_color="#16a34a", hover_color="#15803d", command=_do_import_text).pack(side="left")
+        ctk.CTkButton(btn_row, text="Đóng", width=85, fg_color="#475569", hover_color="#64748b", command=win.destroy).pack(side="right")
 
     def _stop_translation(self):
         self._stop_event.set()
         self._log("⏳ Đang gửi tín hiệu dừng an toàn...")
         self.stop_btn.configure(state="disabled")
 
-    def _run_worker(self, files: List[str], out_dir: str, src_code: str, tgt_code: str, font_name: str):
+    def _run_worker(self, files: List[str], out_dir: str, src_code: str, tgt_code: str, font_name: str, mode: str = "api"):
         total = len(files)
         ok_count = 0
         fail_count = 0
+        collector = ExportCollector(source_lang=src_code, target_lang=tgt_code) if mode == "export" else None
 
         try:
             translator = DocumentTranslator(
@@ -513,16 +749,19 @@ class TransferDocumentApp(ctk.CTk):
                 use_glossary=self.use_glossary_var.get(),
                 log_fn=self._log,
                 stop_check=self._stop_event.is_set,
+                mode=mode,
+                export_collector=collector,
             )
 
-            self._log(f"🌐 Cấu hình dịch: {src_code.upper()} → {tgt_code.upper()} | Font: {font_name}")
+            mode_label = {"api": "API", "export": "OFFLINE EXPORT", "cache_only": "OFFLINE CACHE BUILD"}.get(mode, mode)
+            self._log(f"🌐 [{mode_label}] Cấu hình: {src_code.upper()} → {tgt_code.upper()} | Font: {font_name}")
 
             for i, path in enumerate(files, start=1):
                 if self._stop_event.is_set():
                     break
                 name = os.path.basename(path)
                 self._log(f"═══ [{i}/{total}] Bắt đầu xử lý: {name} ═══")
-                self._set_progress((i - 1) / total, f"Đang dịch ({i}/{total}): {name}")
+                self._set_progress((i - 1) / total, f"Đang xử lý ({i}/{total}): {name}")
 
                 def _sub_prog(done_b, total_b, msg):
                     frac = ((i - 1) + (done_b / max(total_b, 1))) / total
@@ -540,24 +779,41 @@ class TransferDocumentApp(ctk.CTk):
                         progress_cb=_sub_prog,
                     )
                     ok_count += 1
-                    self._log(
-                        f"✅ Hoàn thành: {os.path.basename(stats['output'])} "
-                        f"(font: {stats.get('font_used', font_name)}, giữ nguyên {stats.get('media_preserved', 0)} hình ảnh)"
-                    )
+                    if mode == "export":
+                        self._log(f"✅ Đã quét xong: {name}")
+                    else:
+                        self._log(
+                            f"✅ Hoàn thành: {os.path.basename(stats['output'])} "
+                            f"(font: {stats.get('font_used', font_name)}, giữ nguyên {stats.get('media_preserved', 0)} hình ảnh)"
+                        )
                 except Exception as e:
                     fail_count += 1
                     self._log(f"❌ Lỗi khi xử lý {name}: {e}")
 
-            self._set_progress(1.0, f"Hoàn tất: {ok_count}/{total} thành công")
-            self._log(f"🎉 XONG! Thành công: {ok_count}/{total}, Lỗi: {fail_count}. Thư mục: {out_dir}")
+            if mode == "export" and collector is not None:
+                job = export_offline_job(
+                    collector,
+                    glossary_hints=translator.glossary if self.use_glossary_var.get() else None,
+                    jobs_root=DEFAULT_OFFLINE_DIR,
+                )
+                self._last_manifest_path = job["manifest_path"]
+                self._set_progress(1.0, f"Đã xuất {job['total_pending']} cụm ({job['batch_count']} batch)")
+                self._log(
+                    f"📦 ĐÃ XUẤT OFFLINE JOB: {job['total_pending']} cụm chưa dịch → {job['batch_count']} file prompt.\n"
+                    f"   Thư mục: {job['job_dir']}"
+                )
+                try:
+                    os.startfile(job["job_dir"])
+                except Exception:
+                    pass
+            else:
+                self._set_progress(1.0, f"Hoàn tất: {ok_count}/{total} thành công")
+                self._log(f"🎉 XONG! Thành công: {ok_count}/{total}, Lỗi: {fail_count}. Thư mục: {out_dir}")
         except Exception as e:
             self._log(f"❌ Lỗi hệ thống: {e}")
             self._set_progress(0.0, "Gặp lỗi")
         finally:
-            def _finish_ui():
-                self.start_btn.configure(state="normal")
-                self.stop_btn.configure(state="disabled")
-            self.after(0, _finish_ui)
+            self.after(0, lambda: self._set_action_buttons_state(running=False))
 
     def _on_close(self):
         self._stop_event.set()

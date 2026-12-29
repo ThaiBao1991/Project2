@@ -79,13 +79,22 @@ def process_document(
 
     eff_suffix = suffix if suffix is not None else get_target_suffix(translator.target_lang)
     eff_font = target_font or get_default_font(translator.target_lang)
-    out_path = build_output_path(abs_in, output_dir, suffix=eff_suffix)
+    is_export = getattr(translator, "mode", "api") == "export"
     temp_dir = None
 
     try:
+        if is_export:
+            temp_dir = tempfile.mkdtemp(prefix="td_export_")
+            out_path = build_output_path(abs_in, temp_dir, suffix=eff_suffix)
+            if getattr(translator, "export_collector", None) is not None:
+                translator.export_collector.record_file(abs_in)
+        else:
+            out_path = build_output_path(abs_in, output_dir, suffix=eff_suffix)
+
         work_input = abs_in
         if ext in LEGACY_EXT_MAP:
-            temp_dir = tempfile.mkdtemp(prefix="td_office_")
+            if temp_dir is None:
+                temp_dir = tempfile.mkdtemp(prefix="td_office_")
             translator.log(f"🔄 Đang chuyển đổi {os.path.basename(abs_in)} ({ext} -> {LEGACY_EXT_MAP[ext]}) bằng MS Office...")
             work_input, _ = convert_legacy_to_modern(abs_in, work_dir=temp_dir)
 
@@ -123,9 +132,9 @@ def process_document(
             raise ValueError(f"Định dạng không hợp lệ: {modern_ext}")
 
         stats["original_input"] = abs_in
-        stats["output"] = out_path
+        stats["output"] = "" if is_export else out_path
 
-        if also_export_pdf and modern_ext != ".pdf" and not translator.stop_check():
+        if (not is_export) and also_export_pdf and modern_ext != ".pdf" and not translator.stop_check():
             translator.log(f"📑 Đang xuất thêm PDF: {os.path.basename(out_path)}...")
             pdf_out = export_to_pdf(out_path)
             stats["pdf_output"] = pdf_out

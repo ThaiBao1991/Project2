@@ -106,3 +106,22 @@ Xây dựng ứng dụng desktop Python cho phép chọn tài liệu Office mớ
   - 2 hình ảnh (`image1.png`, `image2.png`), đường dẫn mạng `\\VDM-FSVR\...` giữ nguyên
   - Font 100% `Yu Gothic`, 0 chuỗi tiếng Việt còn sót, khung ký song ngữ `部長/Manager`, `班長/G.Leader`, `担当/Creator`, `社長/President`, `工場長/Fact.Manager` chuẩn xác.
 - Đã đóng gói lưu trình chuẩn thành Skill `office_pdf_document_translator` và đồng bộ `--push-all`.
+
+## 2026-12-29 — Chế độ Offline / Web AI (Export JSON → Import JSON → Cache Build) (v1.6)
+
+### Mục tiêu
+Cho phép dịch tài liệu Office/PDF **không cần Gemini API Key** bằng cách xuất các cụm chưa có trong Cache/Glossary ra JSON/Prompt, dịch qua **Gemini Web** (hoặc Web AI khác), nhập kết quả JSON vào `translation_cache.json` rồi build lại file giữ nguyên 100% cấu trúc OOXML/PDF.
+
+### Thay đổi đã thực hiện
+- **Tạo mới `offline_web_bridge.py`**: `ExportCollector`, `export_offline_job()` (xuất `manifest.json`, `pending_all.json`, `batches/batch_XX_prompt.txt`, `README_HuongDan.txt`), `import_translations_to_cache()` và `import_json_file_to_cache()` (tự gỡ markdown code fence, hỗ trợ cả key số theo `manifest.json` lẫn dict trực tiếp).
+- **Sửa `translator_engine.py`**: Bổ sung `mode="api" | "export" | "cache_only"`, `export_collector`, `cache_path` vào `DocumentTranslator` (khi chạy `export`/`cache_only` không khởi tạo `GeminiCoordinator`, không cần API key).
+- **Sửa `document_processor.py`**: Khi `mode="export"`, ghi vào thư mục tạm rồi dọn sạch trong `finally` (không tạo file rác ở `output_dir`, không cần sửa 4 file `docx/xlsx/pptx/pdf_translator.py`).
+- **Sửa `app_gui.py`**: Thêm thanh **`Offline / Web AI`** gồm 3 nút (`1. Xuất Prompt/JSON`, `2. Nhập JSON (File / Dán)`, `3. Build Từ Cache (Không API)`) + nút `Mở Gemini Web` + hộp thoại dán nhanh JSON kết quả từ Web AI; hiển thị cảnh báo vàng thân thiện khi thiếu API key.
+
+### Kết quả kiểm thử (Gate 2)
+- `python -m py_compile` đạt 4/4 module (`offline_web_bridge.py`, `translator_engine.py`, `document_processor.py`, `app_gui.py`).
+- **Regression**: `mode="export"` trên `別紙2（工数比較表）.xlsx` gom đủ `53` cụm, `0` file rác trong `output_dir`; `mode="api"` khởi tạo bình thường.
+- **Dogfood thực tế 2 file mới** (`C:\Users\12953 Bao\Desktop\Du lieu can dich\Output_VI\`):
+  - `別紙1（計算フォーマットおよび記録表）_VI.xlsm`: qua luồng Export → Import JSON (bọc ```` ```json ````) → Build `cache_only` + dịch thêm `56` nhãn trên `8` chart XML; `vbaProject.bin` SHA-256 trùng khớp **100%**, `3/3` sheets, `66/66` merges, `3.209/3.209` công thức, Furigana `74 -> 0`, font `{'Arial'}`, `0` CJK sót trong `sharedStrings`/charts, Excel COM OK (`60` `#DIV/0!` trùng khớp 100% file gốc mẫu trống).
+  - `検査標準書案　【仮案】モータ性能測定におけるDMT代替使用条件_VI.docx`: chuyển `.doc -> .docx` bằng Word COM, gộp `7` dòng ngắt giữa câu, dịch `125/125` đoạn (`102/102` cụm từ cache/glossary), `0` CJK sót trong `document.xml`, font `100% Arial`, Word COM OK (`5` trang, `5` bảng, `4` shapes).
+- **Chưa tự verify**: thao tác bấm trực tiếp các nút mới trên cửa sổ GUI CustomTkinter `app_gui.py` và hỗ trợ trực tiếp đuôi `.xlsm` trong `office_converter.py`/`document_processor.py` (chưa mở rộng phạm vi).
